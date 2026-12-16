@@ -1,0 +1,56 @@
+name: Compilar app iPhone (IPA)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Obter código
+        uses: actions/checkout@v4
+
+      - name: Versão do Xcode
+        run: xcodebuild -version
+
+      - name: Instalar XcodeGen
+        run: brew install xcodegen
+
+      - name: Gerar projeto Xcode
+        run: xcodegen generate
+
+      - name: Compilar (sem assinatura — o Sideloadly assina no PC)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project LevantamentoLiDAR.xcodeproj \
+            -scheme LevantamentoLiDAR \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log
+
+      - name: Criar IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/LevantamentoLiDAR.app Payload/
+          zip -qry LevantamentoLiDAR.ipa Payload
+          ls -lh LevantamentoLiDAR.ipa
+
+      - name: Publicar IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: LevantamentoLiDAR-ipa
+          path: LevantamentoLiDAR.ipa
+
+      - name: Guardar registo de erros (se falhar)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: registo-compilacao
+          path: build.log
