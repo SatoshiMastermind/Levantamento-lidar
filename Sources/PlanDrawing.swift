@@ -234,76 +234,117 @@ enum DXFWriter {
 // MARK: - PDF A3 horizontal com a planta, para consulta imediata em obra
 
 enum PDFPlanWriter {
-    static func write(_ plan: PlanModel, title: String, to url: URL) throws {
-        let prims = PlanDrawing.primitives(for: plan)
-        let (lo, hi) = PlanDrawing.bounds(prims)
-        let page = CGRect(x: 0, y: 0, width: 1190.55, height: 841.89) // A3 horizontal (pt)
-        let margin: CGFloat = 40
-        let headerH: CGFloat = 50
-        let drawRect = CGRect(x: margin, y: margin + headerH,
-                              width: page.width - 2 * margin, height: page.height - 2 * margin - headerH)
-        let w = max(hi.x - lo.x, 0.5), h = max(hi.y - lo.y, 0.5)
-        let scale = min(Double(drawRect.width) / w, Double(drawRect.height) / h)
-        let colors = Dictionary(uniqueKeysWithValues: PlanDrawing.layers.map { ($0.name, $0.uiColor) })
+
+    private struct Frame {
+        let lo: SIMD2<Double>
+        let scale: Double
+        let originX: Double
+        let originY: Double   // base do desenho (Y do PDF cresce para baixo)
 
         func pt(_ p: SIMD2<Double>) -> CGPoint {
-            // Y da planta para cima → Y do PDF para baixo
-            CGPoint(x: Double(drawRect.minX) + (p.x - lo.x) * scale,
-                    y: Double(drawRect.maxY) - (p.y - lo.y) * scale)
+            let x: Double = originX + (p.x - lo.x) * scale
+            let y: Double = originY - (p.y - lo.y) * scale
+            return CGPoint(x: CGFloat(x), y: CGFloat(y))
         }
+    }
+
+    static func write(_ plan: PlanModel, title: String, to url: URL) throws {
+        let prims: [Primitive] = PlanDrawing.primitives(for: plan)
+        let (lo, hi) = PlanDrawing.bounds(prims)
+        let page = CGRect(x: 0, y: 0, width: 1190.55, height: 841.89) // A3 horizontal (pt)
+        let margin: Double = 40
+        let headerH: Double = 50
+        let drawW: Double = Double(page.width) - 2 * margin
+        let drawH: Double = Double(page.height) - 2 * margin - headerH
+        let w: Double = max(hi.x - lo.x, 0.5)
+        let h: Double = max(hi.y - lo.y, 0.5)
+        let scale: Double = min(drawW / w, drawH / h)
+        let frame = Frame(lo: lo, scale: scale, originX: margin, originY: margin + headerH + drawH)
 
         let renderer = UIGraphicsPDFRenderer(bounds: page)
-        try renderer.writePDF(to: url) { ctx in
+        try renderer.writePDF(to: url) { (ctx: UIGraphicsPDFRendererContext) -> Void in
             ctx.beginPage()
-            let cg = ctx.cgContext
+            drawPage(ctx.cgContext, prims: prims, frame: frame, title: title, margin: margin)
+        }
+    }
 
-            let header = "\(title)   •   unidades: metros   •   escala gráfica: 1 m = \(String(format: "%.0f", scale)) pt   •   P# = paredes (para medidas mestras)"
-            (header as NSString).draw(at: CGPoint(x: margin, y: margin),
-                                      withAttributes: [.font: UIFont.systemFont(ofSize: 12, weight: .semibold),
-                                                       .foregroundColor: UIColor.black])
+    private static func color(for layer: String) -> UIColor {
+        PlanDrawing.layers.first(where: { $0.name == layer })?.uiColor ?? .black
+    }
 
-            // barra de escala de 1 m
-            let barY = margin + 26
-            cg.setStrokeColor(UIColor.black.cgColor)
-            cg.setLineWidth(2)
-            cg.move(to: CGPoint(x: margin, y: barY)); cg.addLine(to: CGPoint(x: margin + CGFloat(scale), y: barY))
-            cg.strokePath()
-            ("1 m" as NSString).draw(at: CGPoint(x: margin + CGFloat(scale) + 6, y: barY - 7),
-                                     withAttributes: [.font: UIFont.systemFont(ofSize: 10)])
+    private static func drawPage(_ cg: CGContext, prims: [Primitive], frame: Frame, title: String, margin: Double) {
+        let scaleText: String = String(format: "%.0f", frame.scale)
+        let header: String = title + "   •   unidades: metros   •   escala gráfica: 1 m = " + scaleText + " pt   •   P# = paredes (para medidas mestras)"
+        let headerAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: UIColor.black
+        ]
+        (header as NSString).draw(at: CGPoint(x: margin, y: margin), withAttributes: headerAttrs)
 
-            for p in prims {
-                switch p {
-                case .line(let layer, let a, let b):
-                    cg.setStrokeColor((colors[layer] ?? .black).cgColor)
-                    cg.setLineWidth(layer == "PAREDES" ? 1.6 : 0.6)
-                    cg.move(to: pt(a)); cg.addLine(to: pt(b)); cg.strokePath()
-                case .arc(let layer, let c, let r, let sd, let ed):
-                    cg.setStrokeColor((colors[layer] ?? .black).cgColor)
-                    cg.setLineWidth(0.5)
-                    let path = UIBezierPath()
-                    let steps = 24
-                    var e = ed; if e < sd { e += 360 }
-                    for i in 0...steps {
-                        let ang = (sd + (e - sd) * Double(i) / Double(steps)) * .pi / 180
-                        let q = pt(c + SIMD2(cos(ang), sin(ang)) * r)
-                        if i == 0 { path.move(to: q) } else { path.addLine(to: q) }
-                    }
-                    path.stroke()
-                case .text(let layer, let at, let hgt, let ang, let value):
-                    let size = max(CGFloat(hgt * scale), 5)
-                    let attrs: [NSAttributedString.Key: Any] = [
-                        .font: UIFont.systemFont(ofSize: size),
-                        .foregroundColor: colors[layer] ?? .black
-                    ]
-                    let str = value as NSString
-                    let sz = str.size(withAttributes: attrs)
-                    cg.saveGState()
-                    cg.translateBy(x: pt(at).x, y: pt(at).y)
-                    cg.rotate(by: CGFloat(-ang * .pi / 180))
-                    str.draw(at: CGPoint(x: -sz.width / 2, y: -sz.height), withAttributes: attrs)
-                    cg.restoreGState()
-                }
+        // barra de escala de 1 m
+        let barY: CGFloat = CGFloat(margin + 26)
+        let barX0: CGFloat = CGFloat(margin)
+        let barX1: CGFloat = CGFloat(margin + frame.scale)
+        cg.setStrokeColor(UIColor.black.cgColor)
+        cg.setLineWidth(2)
+        cg.move(to: CGPoint(x: barX0, y: barY))
+        cg.addLine(to: CGPoint(x: barX1, y: barY))
+        cg.strokePath()
+        let smallAttrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 10)]
+        ("1 m" as NSString).draw(at: CGPoint(x: barX1 + 6, y: barY - 7), withAttributes: smallAttrs)
+
+        for p in prims {
+            switch p {
+            case .line(let layer, let a, let b):
+                drawLine(cg, frame: frame, layer: layer, a: a, b: b)
+            case .arc(let layer, let c, let r, let sd, let ed):
+                drawArc(cg, frame: frame, layer: layer, center: c, radius: r, startDeg: sd, endDeg: ed)
+            case .text(let layer, let at, let hgt, let ang, let value):
+                drawText(cg, frame: frame, layer: layer, at: at, height: hgt, angleDeg: ang, value: value)
             }
         }
+    }
+
+    private static func drawLine(_ cg: CGContext, frame: Frame, layer: String, a: SIMD2<Double>, b: SIMD2<Double>) {
+        cg.setStrokeColor(color(for: layer).cgColor)
+        let width: CGFloat = (layer == "PAREDES") ? 1.6 : 0.6
+        cg.setLineWidth(width)
+        cg.move(to: frame.pt(a))
+        cg.addLine(to: frame.pt(b))
+        cg.strokePath()
+    }
+
+    private static func drawArc(_ cg: CGContext, frame: Frame, layer: String, center: SIMD2<Double>,
+                                radius: Double, startDeg: Double, endDeg: Double) {
+        cg.setStrokeColor(color(for: layer).cgColor)
+        cg.setLineWidth(0.5)
+        var e: Double = endDeg
+        if e < startDeg { e += 360 }
+        let steps = 24
+        for i in 0...steps {
+            let t: Double = Double(i) / Double(steps)
+            let ang: Double = (startDeg + (e - startDeg) * t) * Double.pi / 180
+            let q: SIMD2<Double> = center + SIMD2<Double>(cos(ang), sin(ang)) * radius
+            if i == 0 { cg.move(to: frame.pt(q)) } else { cg.addLine(to: frame.pt(q)) }
+        }
+        cg.strokePath()
+    }
+
+    private static func drawText(_ cg: CGContext, frame: Frame, layer: String, at: SIMD2<Double>,
+                                 height: Double, angleDeg: Double, value: String) {
+        let size: CGFloat = CGFloat(max(height * frame.scale, 5))
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: size),
+            .foregroundColor: color(for: layer)
+        ]
+        let str = value as NSString
+        let sz: CGSize = str.size(withAttributes: attrs)
+        let origin: CGPoint = frame.pt(at)
+        let radians: CGFloat = CGFloat(-angleDeg * Double.pi / 180)
+        cg.saveGState()
+        cg.translateBy(x: origin.x, y: origin.y)
+        cg.rotate(by: radians)
+        str.draw(at: CGPoint(x: -sz.width / 2, y: -sz.height), withAttributes: attrs)
+        cg.restoreGState()
     }
 }
