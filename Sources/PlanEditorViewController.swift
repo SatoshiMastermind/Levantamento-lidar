@@ -146,9 +146,13 @@ final class PlanEditorViewController: UITableViewController, UITextFieldDelegate
 
     // MARK: - Portas (4 variantes)
 
-    private static let variants: [(String, Int)] = [("a", 1), ("a", -1), ("b", 1), ("b", -1)]
+    /// Tipos de porta e variantes possíveis para cada um.
+    static let doorKinds: [(String, String)] = [("simples", "1 folha"), ("dupla", "2 folhas"), ("correr", "Correr"), ("sacada", "Sacada")]
+    private static func variants(for kind: String) -> [(String, Int)] {
+        (kind == "dupla" || kind == "sacada") ? [("a", 1), ("a", -1)] : [("a", 1), ("a", -1), ("b", 1), ("b", -1)]
+    }
 
-    private func variantImage(door p: PlanOpening, hinge: String, side: Int, selected: Bool) -> UIImage {
+    private func variantImage(door p: PlanOpening, kind: String, hinge: String, side: Int, selected: Bool) -> UIImage {
         let size = CGSize(width: 56, height: 56)
         let theta = atan2(p.b[1] - p.a[1], p.b[0] - p.a[0])
         return UIGraphicsImageRenderer(size: size).image { ctx in
@@ -158,37 +162,76 @@ final class PlanEditorViewController: UITableViewController, UITextFieldDelegate
             cg.rotate(by: CGFloat(theta))                 // porta ao longo do eixo X local
             let u: CGFloat = 11
             let color = selected ? UIColor.systemBlue : UIColor.label
-            // parede com o vão
             cg.setStrokeColor(UIColor.secondaryLabel.cgColor)
             cg.setLineWidth(4)
             cg.move(to: CGPoint(x: -2.3 * u, y: 0)); cg.addLine(to: CGPoint(x: -u, y: 0))
             cg.move(to: CGPoint(x: u, y: 0)); cg.addLine(to: CGPoint(x: 2.3 * u, y: 0))
             cg.strokePath()
-            // folha + arco
-            let hx: CGFloat = hinge == "a" ? -u : u
-            let fx: CGFloat = hinge == "a" ? u : -u
-            let sy: CGFloat = CGFloat(side) * 2 * u
             cg.setStrokeColor(color.cgColor)
-            cg.setLineWidth(2)
-            cg.move(to: CGPoint(x: hx, y: 0)); cg.addLine(to: CGPoint(x: hx, y: sy)); cg.strokePath()
-            let start = atan2(CGFloat(0), fx - hx)
-            let end = atan2(sy, CGFloat(0))
-            cg.setLineWidth(1)
-            cg.addArc(center: CGPoint(x: hx, y: 0), radius: 2 * u, startAngle: start, endAngle: end,
-                      clockwise: (hinge == "a") == (side < 0))
-            cg.strokePath()
+            let sgn = CGFloat(side)
+
+            func leaf(hx: CGFloat, fx: CGFloat, r: CGFloat) {
+                cg.setLineWidth(2)
+                cg.move(to: CGPoint(x: hx, y: 0)); cg.addLine(to: CGPoint(x: hx, y: sgn * r)); cg.strokePath()
+                cg.setLineWidth(1)
+                let start = atan2(CGFloat(0), fx - hx), end = atan2(sgn * r, CGFloat(0))
+                cg.addArc(center: CGPoint(x: hx, y: 0), radius: r, startAngle: start, endAngle: end,
+                          clockwise: (fx > hx) == (side < 0))
+                cg.strokePath()
+            }
+            switch kind {
+            case "dupla", "sacada":
+                leaf(hx: -u, fx: 0, r: u)
+                leaf(hx: u, fx: 0, r: u)
+                if kind == "sacada" {
+                    cg.setLineWidth(1)
+                    cg.move(to: CGPoint(x: -u, y: 0)); cg.addLine(to: CGPoint(x: u, y: 0)); cg.strokePath()
+                }
+            case "correr":
+                let off = sgn * 0.35 * u
+                cg.setLineWidth(3)
+                cg.move(to: CGPoint(x: -u, y: off)); cg.addLine(to: CGPoint(x: u, y: off)); cg.strokePath()
+                let dir: CGFloat = hinge == "b" ? 1 : -1
+                cg.setLineWidth(1)
+                cg.move(to: CGPoint(x: 0, y: off * 2.6)); cg.addLine(to: CGPoint(x: dir * 1.6 * u, y: off * 2.6)); cg.strokePath()
+                cg.move(to: CGPoint(x: dir * 1.6 * u, y: off * 2.6)); cg.addLine(to: CGPoint(x: dir * 1.2 * u, y: off * 2.6 + 0.3 * u)); cg.strokePath()
+                cg.move(to: CGPoint(x: dir * 1.6 * u, y: off * 2.6)); cg.addLine(to: CGPoint(x: dir * 1.2 * u, y: off * 2.6 - 0.3 * u)); cg.strokePath()
+            default:
+                leaf(hx: hinge == "a" ? -u : u, fx: hinge == "a" ? u : -u, r: 2 * u)
+            }
         }
+    }
+
+    private func refreshDoorSegments(_ seg: UISegmentedControl, door i: Int) {
+        let p = built.plan.portas[i]
+        let kind = p.subtipo ?? "simples"
+        let vars = Self.variants(for: kind)
+        let current = vars.firstIndex(where: { $0.0 == (p.dobradica ?? "a") && $0.1 == (p.lado ?? 1) })
+            ?? vars.firstIndex(where: { $0.1 == (p.lado ?? 1) }) ?? 0
+        seg.removeAllSegments()
+        for (k, v) in vars.enumerated() {
+            seg.insertSegment(with: variantImage(door: p, kind: kind, hinge: v.0, side: v.1, selected: k == current)
+                                .withRenderingMode(.alwaysOriginal), at: k, animated: false)
+        }
+        seg.selectedSegmentIndex = current
     }
 
     @objc private func doorChanged(_ seg: UISegmentedControl) {
         let i = seg.tag
-        let v = Self.variants[seg.selectedSegmentIndex]
+        let kind = built.plan.portas[i].subtipo ?? "simples"
+        let v = Self.variants(for: kind)[seg.selectedSegmentIndex]
         built.plan.portas[i].dobradica = v.0
         built.plan.portas[i].lado = v.1
-        for k in 0..<Self.variants.count {
-            let vv = Self.variants[k]
-            seg.setImage(variantImage(door: built.plan.portas[i], hinge: vv.0, side: vv.1, selected: k == seg.selectedSegmentIndex)
-                            .withRenderingMode(.alwaysOriginal), forSegmentAt: k)
+        refreshDoorSegments(seg, door: i)
+        redrawPlan()
+    }
+
+    @objc private func doorKindChanged(_ seg: UISegmentedControl) {
+        let i = seg.tag - 5000
+        built.plan.portas[i].subtipo = Self.doorKinds[seg.selectedSegmentIndex].0
+        if let cell = tableView.cellForRow(at: IndexPath(row: i, section: Section.doors.rawValue)),
+           let v = cell.contentView.viewWithTag(i + 10000) as? UISegmentedControl {
+            refreshDoorSegments(v, door: i)
         }
         redrawPlan()
     }
@@ -244,7 +287,7 @@ final class PlanEditorViewController: UITableViewController, UITextFieldDelegate
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch Section(rawValue: section)! {
         case .plan: return "Planta"
-        case .doors: return built.plan.portas.isEmpty ? nil : "Sentido de abertura das portas"
+        case .doors: return built.plan.portas.isEmpty ? nil : "Portas: tipo e sentido de abertura"
         case .measures: return "Medidas mestras (laser)"
         case .finish: return nil
         }
@@ -252,7 +295,78 @@ final class PlanEditorViewController: UITableViewController, UITextFieldDelegate
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch Section(rawValue: section)! {
-        case .doors: return built.plan.portas.isEmpty ? nil : "Escolha o desenho igual à porta real, olhando para a planta acima (toque na planta para a ampliar)."
+        case .doors: return built.plan.portas.isEmpty ? nil : "Escolha o tipo (1 folha, 2 folhas, correr ou sacada) e depois o desenho igual à porta real. Na de correr, a seta indica para onde desliza. Toque na planta para a ampliar."
+        case .measures: return "Meça pelo menos 2 paredes por divisão, uma em cada sentido, parede a parede a meia altura. Com o Bosch ligado, cada disparo preenche o campo ativo e passa ao seguinte."
+        default: return nil
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        switch Section(rawValue: section)! {
+        case .plan: return 1
+        case .doors: return built.plan.portas.count
+        case .measures: return built.plan.paredes.count + 1
+        case .finish: return 1
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.selectionStyle = .none
+        let cv = cell.contentView
+        switch Section(rawValue: indexPath.section)! {
+
+        case .plan:
+            planImageView.translatesAutoresizingMaskIntoConstraints = false
+            cv.addSubview(planImageView)
+            NSLayoutConstraint.activate([
+                planImageView.topAnchor.constraint(equalTo: cv.topAnchor, constant: 8),
+                planImageView.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -8),
+                planImageView.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 8),
+                planImageView.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -8),
+                planImageView.heightAnchor.constraint(equalTo: planImageView.widthAnchor, multiplier: 0.9)
+            ])
+
+        case .doors:
+            let i = indexPath.row
+            let p = built.plan.portas[i]
+            let label = UILabel()
+            label.text = "\(p.id)\n\(String(format: "%.2f", p.largura).replacingOccurrences(of: ".", with: ",")) m"
+            label.numberOfLines = 2
+            label.font = .preferredFont(forTextStyle: .subheadline)
+            let kindSeg = UISegmentedControl(items: Self.doorKinds.map { $0.1 })
+            kindSeg.selectedSegmentIndex = Self.doorKinds.firstIndex(where: { $0.0 == (p.subtipo ?? "simples") }) ?? 0
+            kindSeg.tag = 5000 + i
+            kindSeg.addTarget(self, action: #selector(doorKindChanged(_:)), for: .valueChanged)
+            let seg = UISegmentedControl()
+            seg.tag = i + 10000
+            refreshDoorSegments(seg, door: i)
+            seg.addTarget(self, action: #selector(doorChanged(_:)), for: .valueChanged)
+            let right = UIStackView(arrangedSubviews: [kindSeg, seg])
+            right.axis = .vertical
+            right.spacing = 8
+            let row = UIStackView(arrangedSubviews: [label, right])
+            row.spacing = 12
+            row.alignment = .center
+            row.translatesAutoresizingMaskIntoConstraints = false
+            cv.addSubview(row)
+            label.widthAnchor.constraint(equalToConstant: 56).isActive = true
+            seg.heightAnchor.constraint(equalToConstant: 60).isActive = true
+            NSLayoutConstraint.activate([
+                row.topAnchor.constraint(equalTo: cv.topAnchor, constant: 8),
+                row.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -8),
+                row.leadingAnchor.constraint(equalTo: cv.layoutMarginsGuide.leadingAnchor),
+                row.trailingAnchor.constraint(equalTo: cv.layoutMarginsGuide.trailingAnchor)
+            ])
+
+        case .measures: return "Medidas mestras (laser)"
+        case .finish: return nil
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        switch Section(rawValue: section)! {
+        case .doors: return built.plan.portas.isEmpty ? nil : "Escolha o tipo (1 folha, 2 folhas, correr ou sacada) e depois o desenho igual à porta real. Na de correr, a seta indica para onde desliza. Toque na planta para a ampliar."
         case .measures: return "Meça pelo menos 2 paredes por divisão, uma em cada sentido, parede a parede a meia altura. Com o Bosch ligado, cada disparo preenche o campo ativo e passa ao seguinte."
         default: return nil
         }

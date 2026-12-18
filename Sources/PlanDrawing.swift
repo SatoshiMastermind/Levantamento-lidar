@@ -90,19 +90,42 @@ enum PlanDrawing {
             let d = simd_normalize(b - a)
             let nPlus = SIMD2(-d.y, d.x)
             let n: SIMD2<Double> = p.lado.map { $0 >= 0 ? nPlus : -nPlus } ?? inwardNormal(a, b)
-            let hinge = (p.dobradica == "b") ? b : a
-            let free = (p.dobradica == "b") ? a : b
             out.append(.line(layer: "PORTAS", a: a, b: b))
-            out.append(.line(layer: "PORTAS", a: hinge, b: hinge + n * w))
-            let angF = atan2(free.y - hinge.y, free.x - hinge.x) * 180 / .pi
-            let angN = atan2(n.y, n.x) * 180 / .pi
-            var delta = angN - angF
-            while delta > 180 { delta -= 360 }
-            while delta <= -180 { delta += 360 }
-            if delta > 0 {
-                out.append(.arc(layer: "PORTAS", center: hinge, radius: w, startDeg: angF, endDeg: angN))
-            } else {
-                out.append(.arc(layer: "PORTAS", center: hinge, radius: w, startDeg: angN, endDeg: angF))
+            func leaf(_ hinge: SIMD2<Double>, _ free: SIMD2<Double>) {
+                let r = simd_length(free - hinge)
+                out.append(.line(layer: "PORTAS", a: hinge, b: hinge + n * r))
+                let angF = atan2(free.y - hinge.y, free.x - hinge.x) * 180 / .pi
+                let angN = atan2(n.y, n.x) * 180 / .pi
+                var delta = angN - angF
+                while delta > 180 { delta -= 360 }
+                while delta <= -180 { delta += 360 }
+                if delta > 0 {
+                    out.append(.arc(layer: "PORTAS", center: hinge, radius: r, startDeg: angF, endDeg: angN))
+                } else {
+                    out.append(.arc(layer: "PORTAS", center: hinge, radius: r, startDeg: angN, endDeg: angF))
+                }
+            }
+            let mid = (a + b) / 2
+            switch p.subtipo ?? "simples" {
+            case "dupla":
+                leaf(a, mid); leaf(b, mid)
+            case "sacada":
+                leaf(a, mid); leaf(b, mid)
+                out.append(.line(layer: "JANELAS", a: a + n * 0.02, b: b + n * 0.02))
+                out.append(.line(layer: "JANELAS", a: a - n * 0.02, b: b - n * 0.02))
+            case "correr":
+                let off = n * 0.04
+                out.append(.line(layer: "PORTAS", a: a + off, b: b + off))
+                out.append(.line(layer: "PORTAS", a: a + off * 2, b: b + off * 2))
+                let dirv = (p.dobradica == "b") ? d : -d
+                let tip = mid + dirv * (w * 0.4) + off * 4
+                out.append(.line(layer: "PORTAS", a: mid + off * 4, b: tip))
+                out.append(.line(layer: "PORTAS", a: tip, b: tip - dirv * 0.08 + off))
+                out.append(.line(layer: "PORTAS", a: tip, b: tip - dirv * 0.08 - off))
+            default:
+                let hinge = (p.dobradica == "b") ? b : a
+                let free = (p.dobradica == "b") ? a : b
+                leaf(hinge, free)
             }
             out.append(.text(layer: "IDS", at: (a + b) / 2 - n * 0.15, height: 0.08,
                              angleDeg: readableAngle(b - a),

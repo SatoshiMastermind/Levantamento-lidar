@@ -26,6 +26,9 @@ struct PlanOpening: Codable {
     /// (+1 = lado da normal (-dy, dx) do segmento a→b, -1 = lado oposto). nil = estimativa automática.
     var dobradica: String? = nil
     var lado: Int? = nil
+    /// Portas: "simples" (1 folha), "dupla" (2 folhas), "correr" ou "sacada" (porta-janela de 2 folhas).
+    /// Na de correr, `dobradica` indica para que extremo desliza.
+    var subtipo: String? = nil
 }
 
 /// Medida mestra tirada com o medidor laser numa parede.
