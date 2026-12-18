@@ -38,8 +38,8 @@ final class AnchoredCloud {
     let localVoxel: Float
     let outputVoxel: Float
     let pixelStride: Int
-    let minDepth: Float = 0.25
-    let maxDepth: Float = 4.5
+    let minDepth: Float = 0.5      // muito perto o LiDAR puxa as paredes para a frente
+    let maxDepth: Float = 3.5      // muito longe perde precisão
     let keyframeDistance: Float = 0.5
     let keyframeAngle: Float = 20
 
@@ -48,6 +48,7 @@ final class AnchoredCloud {
 
     private(set) var keyframes: [Keyframe] = []
     private var current: Keyframe?
+    var currentKeyframeId: UUID? { current?.id }
     private(set) var stats = Stats()
     private(set) var photos: [[String: Any]] = []
 
@@ -354,15 +355,54 @@ func captureWarning(tracking: ARCamera.TrackingState, stats: AnchoredCloud.Stats
     case .normal: break
     }
     if stats.speed > 0.9 { return "Demasiado rápido — abrande para medir bem" }
-    if stats.frames > 5 && stats.goodDepthRatio < 0.35 {
-        return "Pouca profundidade fiável — vidro, espelho ou parede longe (> 4 m)?"
+    if stats.frames > 5 && stats.goodDepthRatio < 0.25 {
+        return "Pouca profundidade útil — mantenha-se a 0,5–3,5 m das paredes (vidro ou espelho?)"
     }
     return nil
+}
+
+/// Medida do medidor laser registada durante a captura, com foto e posição do telemóvel.
+struct LaserMark: Codable {
+    var id: String
+    var metros: Double
+    var timestamp: TimeInterval
+    var foto: String
+    var poseColunas: [[Float]]
+    var anchorId: String?
 }
 
 /// Delegate da sessão AR do modo HD (fila própria, fora da thread principal).
 final class LiDARSessionHandler: NSObject, ARSessionDelegate {
     let cloud: AnchoredCloud
+    var photoFolder: URL?
+    private(set) var marks: [LaserMark] = []
+    private var pendingMarks: [Double] = []
+    var onMarkSaved: ((LaserMark) -> Void)?
+    private let ci = CIContext()
+
+    /// Chamar na fila do delegate: a medida é gravada com o próximo frame.
+    func addLaser(_ m: Double) { pendingMarks.append(m) }
+
+    private func saveMarks(_ frame: ARFrame) {
+        guard !pendingMarks.isEmpty else { return }
+        let values = pendingMarks
+        pendingMarks.removeAll()
+        let t = frame.camera.transform
+        let pose = [t.columns.0, t.columns.1, t.columns.2, t.columns.3].map { [$0.x, $0.y, $0.z, $0.w] }
+        for v in values {
+            let id = "M\(marks.count + 1)"
+            let name = "medida_\(id).jpg"
+            if let folder = photoFolder, let cs = CGColorSpace(name: CGColorSpace.sRGB),
+               let data = ci.jpegRepresentation(of: CIImage(cvPixelBuffer: frame.capturedImage), colorSpace: cs,
+                                                options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.8]) {
+                try? data.write(to: folder.appendingPathComponent(name))
+            }
+            let mark = LaserMark(id: id, metros: v, timestamp: frame.timestamp, foto: name, poseColunas: pose,
+                                 anchorId: cloud.currentKeyframeId?.uuidString)
+            marks.append(mark)
+            onMarkSaved?(mark)
+        }
+    }
     weak var session: ARSession?
     var capturing = true                         // alterado apenas na fila do delegate
     var onStatus: ((String?, AnchoredCloud.Stats) -> Void)?
@@ -380,6 +420,7 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
     }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
+        saveMarks(frame)
         if capturing { cloud.process(frame) }
         let t = frame.timestamp
         if t - lastStatusPush > 0.4 {

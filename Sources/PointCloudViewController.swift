@@ -21,6 +21,9 @@ final class PointCloudViewController: UIViewController {
     private let finishButton = UIButton(type: .system)
     private let cancelButton = UIButton(type: .system)
     private let spinner = UIActivityIndicatorView(style: .large)
+    private let laserButton = UIButton(type: .system)
+    private let toast = UILabel()
+    private let laser = BoschLaser.shared
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -30,7 +33,9 @@ final class PointCloudViewController: UIViewController {
             let photos = f.appendingPathComponent("fotos", isDirectory: true)
             if (try? FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)) != nil {
                 folder = f
-                handler = LiDARSessionHandler(cloud: AnchoredCloud(photoFolder: photos))
+                let h = LiDARSessionHandler(cloud: AnchoredCloud(photoFolder: photos))
+                h.photoFolder = photos
+                handler = h
             }
         }
 
@@ -46,6 +51,11 @@ final class PointCloudViewController: UIViewController {
             }
             handler.onMeshAnchors = { [weak self] anchors in
                 DispatchQueue.main.async { self?.overlay.update(anchors) }
+            }
+            handler.onMarkSaved = { [weak self] mark in
+                DispatchQueue.main.async {
+                    self?.showToast("\(mark.id): \(String(format: "%.3f", mark.metros).replacingOccurrences(of: ".", with: ",")) m registada com foto")
+                }
             }
             handler.onError = { [weak self] err in
                 DispatchQueue.main.async { self?.showMessage("Erro do LiDAR: \(err.localizedDescription)", then: nil) }
@@ -71,6 +81,28 @@ final class PointCloudViewController: UIViewController {
             return
         }
         if !started { started = true; startSession() }
+        laser.onChange = { [weak self] in self?.refreshLaserButton() }
+        laser.onMeasurement = { [weak self] m in
+            guard let self, let handler = self.handler else { return }
+            self.queue.async { handler.addLaser(m) }
+        }
+        refreshLaserButton()
+    }
+
+    private func refreshLaserButton() {
+        var c = laserButton.configuration
+        switch laser.state {
+        case .ready: c?.title = "Bosch ligado"; c?.baseBackgroundColor = .systemGreen
+        case .scanning, .connecting: c?.title = "A ligar…"; c?.baseBackgroundColor = nil
+        default: c?.title = "Ligar Bosch"; c?.baseBackgroundColor = nil
+        }
+        laserButton.configuration = c
+    }
+
+    private func showToast(_ text: String) {
+        toast.text = "  \(text)  "
+        UIView.animate(withDuration: 0.2) { self.toast.alpha = 1 }
+        UIView.animate(withDuration: 0.4, delay: 2.0, options: []) { self.toast.alpha = 0 }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -123,6 +155,25 @@ final class PointCloudViewController: UIViewController {
         spinner.color = .white
         spinner.hidesWhenStopped = true
 
+        var lc = UIButton.Configuration.gray(); lc.title = "Bosch"; lc.cornerStyle = .capsule
+        lc.image = UIImage(systemName: "ruler"); lc.imagePadding = 6
+        laserButton.configuration = lc
+        laserButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            if self.laser.state == .ready { self.laser.disconnect() } else { self.laser.connect() }
+        }, for: .touchUpInside)
+        toast.textColor = .black
+        toast.backgroundColor = UIColor.systemYellow
+        toast.font = .systemFont(ofSize: 15, weight: .semibold)
+        toast.textAlignment = .center
+        toast.layer.cornerRadius = 10
+        toast.clipsToBounds = true
+        toast.alpha = 0
+        toast.translatesAutoresizingMaskIntoConstraints = false
+        laserButton.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(toast)
+        view.addSubview(laserButton)
+
         let bottom = UIStackView(arrangedSubviews: [pauseButton, finishButton])
         bottom.spacing = 16
         [statusLabel, warningLabel, legend, bottom, cancelButton, spinner].forEach {
@@ -145,7 +196,13 @@ final class PointCloudViewController: UIViewController {
             bottom.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
             bottom.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+            spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            laserButton.topAnchor.constraint(equalTo: warningLabel.bottomAnchor, constant: 8),
+            laserButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            toast.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -60),
+            toast.heightAnchor.constraint(equalToConstant: 44),
+            toast.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32)
         ])
         statusLabel.text = "  A iniciar o LiDAR…  "
     }
@@ -248,11 +305,17 @@ final class PointCloudViewController: UIViewController {
                 do { try MeshOBJWriter.write(meshes, to: obj); files.append(obj) }
                 catch { notes.append("OBJ: \(error.localizedDescription)") }
             }
+            if !handler.marks.isEmpty {
+                let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+                let url = folder.appendingPathComponent("medidas_bosch.json")
+                if (try? enc.encode(handler.marks).write(to: url)) != nil { files.append(url) }
+            }
             let poses = folder.appendingPathComponent("fotos/poses.json")
             if (try? cloud.writePhotoIndex(to: poses)) != nil { files.append(poses) }
 
             let info = """
-            Nuvem de pontos HD - LiDAR iPhone (v1.2, nuvem ancorada)
+            Levantamento em nuvem - LiDAR iPhone (v1.5, nuvem ancorada, profundidade 0,5-3,5 m)
+            Medidas Bosch registadas: \(handler.marks.map { "\($0.id)=\($0.metros)" }.joined(separator: ", "))
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
             Leituras de profundidade integradas: \(cloud.stats.frames)
             Ancoras (keyframes): \(cloud.stats.keyframes)
