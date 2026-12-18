@@ -24,6 +24,10 @@ final class PointCloudViewController: UIViewController {
     private let laserButton = UIButton(type: .system)
     private let toast = UILabel()
     private let laser = BoschLaser.shared
+    private let crosshair = UIView()
+    private let lostBanner = UILabel()
+    private var notNormalSince: Date?
+    private let haptic = UINotificationFeedbackGenerator()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -92,11 +96,12 @@ final class PointCloudViewController: UIViewController {
     private func refreshLaserButton() {
         var c = laserButton.configuration
         switch laser.state {
-        case .ready: c?.title = "Bosch ligado"; c?.baseBackgroundColor = .systemGreen
+        case .ready: c?.title = "Bosch ligado — aponte a mira como o laser"; c?.baseBackgroundColor = .systemGreen
         case .scanning, .connecting: c?.title = "A ligar…"; c?.baseBackgroundColor = nil
         default: c?.title = "Ligar Bosch"; c?.baseBackgroundColor = nil
         }
         laserButton.configuration = c
+        crosshair.isHidden = laser.state != .ready
     }
 
     private func showToast(_ text: String) {
@@ -174,6 +179,29 @@ final class PointCloudViewController: UIViewController {
         view.addSubview(toast)
         view.addSubview(laserButton)
 
+        // Mira central: com o Bosch ligado, aponte o telemóvel na MESMA direção do laser ao disparar
+        crosshair.translatesAutoresizingMaskIntoConstraints = false
+        crosshair.isUserInteractionEnabled = false
+        crosshair.layer.borderColor = UIColor.systemYellow.cgColor
+        crosshair.layer.borderWidth = 2
+        crosshair.layer.cornerRadius = 22
+        crosshair.isHidden = true
+        let dot = UIView(frame: CGRect(x: 19, y: 19, width: 6, height: 6))
+        dot.backgroundColor = .systemYellow
+        dot.layer.cornerRadius = 3
+        crosshair.addSubview(dot)
+        view.addSubview(crosshair)
+
+        lostBanner.translatesAutoresizingMaskIntoConstraints = false
+        lostBanner.backgroundColor = .systemRed
+        lostBanner.textColor = .white
+        lostBanner.font = .systemFont(ofSize: 17, weight: .bold)
+        lostBanner.numberOfLines = 0
+        lostBanner.textAlignment = .center
+        lostBanner.text = "O iPhone perdeu a localização.\nVolte devagar a uma zona já captada e aponte para ela até esta mensagem desaparecer."
+        lostBanner.isHidden = true
+        view.addSubview(lostBanner)
+
         let bottom = UIStackView(arrangedSubviews: [pauseButton, finishButton])
         bottom.spacing = 16
         [statusLabel, warningLabel, legend, bottom, cancelButton, spinner].forEach {
@@ -202,7 +230,15 @@ final class PointCloudViewController: UIViewController {
             toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             toast.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -60),
             toast.heightAnchor.constraint(equalToConstant: 44),
-            toast.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32)
+            toast.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32),
+            crosshair.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            crosshair.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            crosshair.widthAnchor.constraint(equalToConstant: 44),
+            crosshair.heightAnchor.constraint(equalToConstant: 44),
+            lostBanner.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            lostBanner.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            lostBanner.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 90),
+            lostBanner.heightAnchor.constraint(greaterThanOrEqualToConstant: 80)
         ])
         statusLabel.text = "  A iniciar o LiDAR…  "
     }
@@ -214,7 +250,22 @@ final class PointCloudViewController: UIViewController {
         return s
     }
 
+    private func updateLost(_ lost: Bool) {
+        if lost {
+            if notNormalSince == nil { notNormalSince = Date() }
+            if let t = notNormalSince, Date().timeIntervalSince(t) > 1.0, lostBanner.isHidden {
+                lostBanner.isHidden = false
+                haptic.notificationOccurred(.warning)
+            }
+        } else {
+            notNormalSince = nil
+            lostBanner.isHidden = true
+        }
+    }
+
     private func showStatus(warning: String?, stats: AnchoredCloud.Stats) {
+        let lostWords = ["relocalizar", "indisponível", "Localização limitada", "Pouco detalhe"]
+        updateLost(warning.map { w in lostWords.contains { w.contains($0) } } ?? false)
         let state = paused ? "PAUSA" : "A captar"
         statusLabel.text = "  \(state) • \(formatCount(stats.points)) pts • \(stats.keyframes) âncoras • \(stats.photos) fotos  "
         warningLabel.isHidden = (warning == nil)

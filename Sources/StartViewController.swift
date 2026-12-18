@@ -7,7 +7,7 @@ final class StartViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Levantamento LiDAR 1.6"
+        title = "Levantamento LiDAR 1.7"
         view.backgroundColor = .systemBackground
 
         let info = UILabel()
@@ -16,8 +16,8 @@ final class StartViewController: UIViewController {
         info.textColor = .secondaryLabel
         info.text = """
         1. Toque em "Novo levantamento" e percorra a casa devagar, a 0,5–3,5 m das paredes, apontando de frente para elas. A malha colorida mostra o que já está captado.
-        2. Passe duas vezes nas zonas importantes. Nos corredores e casas de banho, recue e aponte de frente para cada parede.
-        3. Ligue o Bosch (botão no ecrã de captura) e dispare em 2 paredes por divisão: cada medida fica gravada com foto e posição.
+        2. Passe duas vezes nas zonas importantes. Nos corredores e casas de banho, recue e aponte de frente para cada parede. Se aparecer o aviso vermelho, volte a uma zona já captada.
+        3. Ligue o Bosch (botão no ecrã de captura). Ao disparar, segure o telemóvel apontado na MESMA direção do laser (mira amarela no centro). Meça 2 paredes por divisão, em parede lisa.
         4. No fim, volte ao ponto de partida para fechar a volta e toque em Concluir. Envie o ZIP.
         """
 
