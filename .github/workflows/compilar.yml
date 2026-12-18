@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-15-intel   # Macs Intel: menos fila que os arm64
@@ -47,6 +50,17 @@ jobs:
         with:
           name: LevantamentoLiDAR-ipa
           path: LevantamentoLiDAR.ipa
+
+      - name: Publicar em Releases (download direto, sem login)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.${{ github.run_number }}"
+          gh release create "$TAG" LevantamentoLiDAR.ipa \
+            --repo "${{ github.repository }}" \
+            --title "Levantamento LiDAR — compilação ${{ github.run_number }}" \
+            --notes "Ficheiro IPA para instalar no iPhone com o Sideloadly." \
+            --latest
 
       - name: Guardar registo de erros (se falhar)
         if: failure()
