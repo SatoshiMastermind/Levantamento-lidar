@@ -22,6 +22,19 @@ struct PlanOpening: Codable {
     var altura: Double
     var peitoril: Double    // altura da base acima do pavimento
     var aberta: Bool?
+    /// Portas: extremo das dobradiças ("a" ou "b") e lado para onde abre
+    /// (+1 = lado da normal (-dy, dx) do segmento a→b, -1 = lado oposto). nil = estimativa automática.
+    var dobradica: String? = nil
+    var lado: Int? = nil
+}
+
+/// Medida mestra tirada com o medidor laser numa parede.
+struct MasterMeasure: Codable {
+    var parede: String
+    var scan: Double
+    var laser: Double
+    var origem: String      // "manual" ou "bluetooth"
+    var diferencaCm: Double { (scan - laser) * 100 }
 }
 
 struct PlanObject: Codable {
@@ -47,6 +60,7 @@ struct PlanModel: Codable {
     var aberturas: [PlanOpening]
     var objetos: [PlanObject]
     var divisoes: [PlanRoom]
+    var medidasMestras: [MasterMeasure] = []
 }
 
 // MARK: - Construção a partir do RoomPlan
@@ -140,7 +154,7 @@ enum PlanBuilder {
             if case .door(isOpen: let o) = s.category { isOpen = o }
             return PlanOpening(id: id, tipo: tipo, a: [a.x, a.y], b: [b.x, b.y],
                                largura: Double(s.dimensions.x), altura: Double(s.dimensions.y),
-                               peitoril: max(0, base), aberta: isOpen)
+                               peitoril: max(0, base), aberta: isOpen, dobradica: nil, lado: nil)
         }
         let planDoors = doors.enumerated().map { opening($1, tipo: "porta", id: "PT\($0 + 1)") }
         let planWindows = windows.enumerated().map { opening($1, tipo: "janela", id: "J\($0 + 1)") }

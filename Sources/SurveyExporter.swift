@@ -52,23 +52,25 @@ enum SurveyFolders {
 
 enum SurveyExporter {
 
-    static func export(rooms: [CapturedRoom], meshAnchors: [ARMeshAnchor]) async throws -> ExportResult {
-        let folder = try SurveyFolders.newFolder(prefix: "Planta")
-        var files: [URL] = []
-        var notes: [String] = []
+    struct Built {
+        var plan: PlanModel
+        let rooms: [CapturedRoom]
+        let structure: CapturedStructure?
+        var notes: [String]
+    }
 
-        // 1) Juntar divisões num modelo global (iOS 17+). Se falhar, usa as divisões tal como foram
-        //    captadas — estão no mesmo sistema de coordenadas porque a sessão AR foi contínua.
+    /// 1.º passo: junta as divisões (iOS 17+) e constrói a planta 2D, para o editor de fim de levantamento.
+    static func buildPlan(rooms: [CapturedRoom]) async -> Built {
+        var notes: [String] = []
         var structure: CapturedStructure? = nil
         if rooms.count > 1 {
             do {
                 let builder = StructureBuilder(options: [.beautifyObjects])
                 structure = try await builder.capturedStructure(from: rooms)
             } catch {
-                notes.append("Junção automática falhou (\(error.localizedDescription)); usadas as divisões em bruto.")
+                notes.append("Juncao automatica falhou (\(error.localizedDescription)); usadas as divisoes em bruto.")
             }
         }
-
         let plan: PlanModel
         if let s = structure {
             plan = PlanBuilder.build(walls: s.walls, doors: s.doors, windows: s.windows,
@@ -81,58 +83,78 @@ enum SurveyExporter {
                                      objects: rooms.flatMap { $0.objects },
                                      rooms: rooms)
         }
+        return Built(plan: plan, rooms: rooms, structure: structure, notes: notes)
+    }
 
-        // 2) Planta DXF
+    /// 2.º passo (fora da thread principal): grava todos os ficheiros e o ZIP.
+    static func write(_ built: Built, folder: URL, cloud: AnchoredCloud?, anchors: [ARAnchor],
+                      meshAnchors: [ARMeshAnchor], loopClosed: Bool, depthAvailable: Bool) throws -> ExportResult {
+        var files: [URL] = []
+        var notes = built.notes
+        let plan = built.plan
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+
         let dxf = folder.appendingPathComponent("planta.dxf")
         try DXFWriter.write(plan, to: dxf)
         files.append(dxf)
 
-        // 3) Planta PDF com IDs das paredes
         let pdf = folder.appendingPathComponent("planta.pdf")
-        do {
-            try PDFPlanWriter.write(plan, title: folder.lastPathComponent, to: pdf)
-            files.append(pdf)
-        } catch { notes.append("PDF não gerado: \(error.localizedDescription)") }
+        do { try PDFPlanWriter.write(plan, title: folder.lastPathComponent, to: pdf); files.append(pdf) }
+        catch { notes.append("PDF nao gerado: \(error.localizedDescription)") }
 
-        // 4) Dados: planta simplificada + dados completos do RoomPlan
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         let planJSON = folder.appendingPathComponent("planta.json")
         try enc.encode(plan).write(to: planJSON)
         files.append(planJSON)
 
-        let roomsJSON = folder.appendingPathComponent("divisoes_roomplan.json")
-        do {
-            try enc.encode(rooms).write(to: roomsJSON)
-            files.append(roomsJSON)
-        } catch { notes.append("JSON RoomPlan não gerado: \(error.localizedDescription)") }
+        if !plan.medidasMestras.isEmpty {
+            let mm = folder.appendingPathComponent("medidas_mestras.json")
+            try enc.encode(plan.medidasMestras).write(to: mm)
+            files.append(mm)
+        }
 
-        // 5) Modelo 3D paramétrico (USDZ)
+        let roomsJSON = folder.appendingPathComponent("divisoes_roomplan.json")
+        if (try? enc.encode(built.rooms).write(to: roomsJSON)) != nil { files.append(roomsJSON) }
+
         let usdz = folder.appendingPathComponent("modelo.usdz")
         do {
-            if let s = structure {
-                try s.export(to: usdz)
-                files.append(usdz)
-            } else if rooms.count == 1 {
-                try rooms[0].export(to: usdz, exportOptions: .parametric)
-                files.append(usdz)
-            }
-        } catch { notes.append("USDZ não gerado: \(error.localizedDescription)") }
+            if let s = built.structure { try s.export(to: usdz); files.append(usdz) }
+            else if built.rooms.count == 1 { try built.rooms[0].export(to: usdz, exportOptions: .parametric); files.append(usdz) }
+        } catch { notes.append("USDZ nao gerado: \(error.localizedDescription)") }
 
-        // 6) Malha LiDAR completa com classificação (OBJ)
         if !meshAnchors.isEmpty {
             let obj = folder.appendingPathComponent("malha_lidar.obj")
-            do {
-                try MeshOBJWriter.write(meshAnchors, to: obj)
-                files.append(obj)
-            } catch { notes.append("Malha não gerada: \(error.localizedDescription)") }
+            do { try MeshOBJWriter.write(meshAnchors, to: obj); files.append(obj) }
+            catch { notes.append("Malha nao gerada: \(error.localizedDescription)") }
         }
 
-        if !notes.isEmpty {
-            let txt = folder.appendingPathComponent("notas.txt")
-            try? notes.joined(separator: "\n").write(to: txt, atomically: true, encoding: .utf8)
-            files.append(txt)
+        var driftText = "-"
+        if let cloud, cloud.stats.frames > 0 {
+            let ply = folder.appendingPathComponent("nuvem_lidar.ply")
+            do {
+                let report = try cloud.finalize(anchors: anchors, writePLYTo: ply)
+                files.append(ply)
+                driftText = "\(report.correcaoMediaCm) / \(report.correcaoMaximaCm) cm"
+                let url = folder.appendingPathComponent("deriva.json")
+                if (try? enc.encode(report).write(to: url)) != nil { files.append(url) }
+            } catch { notes.append("PLY: \(error.localizedDescription)") }
+            let poses = folder.appendingPathComponent("fotos/poses.json")
+            if (try? cloud.writePhotoIndex(to: poses)) != nil { files.append(poses) }
         }
+
+        let info = """
+        Levantamento completo - LiDAR iPhone (v1.2)
+        Divisoes: \(plan.divisoes.count) | Paredes: \(plan.paredes.count) | Portas: \(plan.portas.count) | Janelas: \(plan.janelas.count)
+        Profundidade LiDAR em simultaneo com o RoomPlan: \(depthAvailable ? "sim" : "NAO (fazer tambem o modo Nuvem HD)")
+        Pontos da nuvem: \(cloud?.stats.points ?? 0) | Ancoras: \(cloud?.stats.keyframes ?? 0) | Fotos: \(cloud?.stats.photos ?? 0)
+        Volta fechada no ponto inicial: \(loopClosed ? "sim" : "nao")
+        Correcao de deriva media / maxima: \(driftText)
+        Medidas mestras: \(plan.medidasMestras.map { "\($0.parede)=\($0.laser)" }.joined(separator: ", "))
+        \(notes.joined(separator: "\n"))
+        """
+        let infoURL = folder.appendingPathComponent("info.txt")
+        try? info.write(to: infoURL, atomically: true, encoding: .utf8)
+        files.append(infoURL)
 
         let summary = "\(plan.divisoes.count) divisões • \(plan.paredes.count) paredes • \(plan.portas.count) portas • \(plan.janelas.count) janelas"
         let zip = try? SurveyFolders.zip(folder)

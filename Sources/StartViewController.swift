@@ -7,7 +7,7 @@ final class StartViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Levantamento LiDAR 1.1"
+        title = "Levantamento LiDAR 1.2"
         view.backgroundColor = .systemBackground
 
         let info = UILabel()
@@ -15,18 +15,16 @@ final class StartViewController: UIViewController {
         info.font = .preferredFont(forTextStyle: .callout)
         info.textColor = .secondaryLabel
         info.text = """
-        Faça os DOIS modos no mesmo espaço:
+        1 · LEVANTAMENTO COMPLETO — todas as divisões numa só passagem. O iPhone reconhece paredes, portas e janelas e, ao mesmo tempo, grava a nuvem de pontos ancorada (deriva corrigida no fim). Termine cada divisão, passe à seguinte sem parar e, no fim, volte ao ponto de partida para fechar a volta. Depois escolhe o sentido das portas e introduz as medidas mestras (à mão ou pelo Bosch).
 
-        1 · PLANTA — paredes, portas, janelas e mobiliário reconhecidos pelo iPhone. Divisão a divisão, sem parar a app entre divisões. Gera DXF com layers e cotas, PDF com paredes numeradas (P1, P2…), USDZ e JSON.
+        2 · NUVEM DE PONTOS HD — só a nuvem, com a malha colorida por tipo de superfície durante a captura. Útil para repetir uma zona com mais detalhe.
 
-        2 · NUVEM DE PONTOS HD — todos os pontos de alta confiança do LiDAR (média de várias leituras), malha classificada (parede/chão/teto/porta/janela) e fotografias com a posição da câmara. É a base de máxima fidelidade.
-
-        No fim, meça 2 ou mais medidas mestras com o laser (ex.: P3 = 4,215 m) e envie tudo para ajuste final.
+        MEDIDOR LASER — teste da ligação Bluetooth ao Bosch PLR 50 C. Faça 3 medidas conhecidas e partilhe o registo.
         """
 
         let button = UIButton(type: .system)
         var config = UIButton.Configuration.filled()
-        config.title = "1 · Planta (paredes, vãos, cotas)"
+        config.title = "1 · Levantamento completo"
         config.cornerStyle = .large
         config.buttonSize = .large
         button.configuration = config
@@ -34,11 +32,21 @@ final class StartViewController: UIViewController {
 
         let hdButton = UIButton(type: .system)
         var hdConfig = UIButton.Configuration.tinted()
-        hdConfig.title = "2 · Nuvem de pontos HD"
+        hdConfig.title = "2 · Só nuvem de pontos HD"
         hdConfig.cornerStyle = .large
         hdConfig.buttonSize = .large
         hdButton.configuration = hdConfig
         hdButton.addTarget(self, action: #selector(startPointCloud), for: .touchUpInside)
+
+        let laserButton = UIButton(type: .system)
+        var lConfig = UIButton.Configuration.gray()
+        lConfig.title = "Medidor laser (Bluetooth)"
+        lConfig.cornerStyle = .large
+        lConfig.buttonSize = .large
+        laserButton.configuration = lConfig
+        laserButton.addAction(UIAction { [weak self] _ in
+            self?.navigationController?.pushViewController(LaserTestViewController(), animated: true)
+        }, for: .touchUpInside)
 
         let footer = UILabel()
         footer.numberOfLines = 0
@@ -47,7 +55,7 @@ final class StartViewController: UIViewController {
         footer.text = "Os levantamentos ficam na app Ficheiros › No meu iPhone › Levantamento LiDAR."
 
         // Botões primeiro (sempre visíveis), instruções por baixo, tudo dentro de um scroll.
-        let stack = UIStackView(arrangedSubviews: [button, hdButton, footer, info])
+        let stack = UIStackView(arrangedSubviews: [button, hdButton, laserButton, footer, info])
         stack.axis = .vertical
         stack.spacing = 16
         stack.setCustomSpacing(24, after: footer)

@@ -81,23 +81,27 @@ enum PlanDrawing {
                              value: w.id))
         }
 
-        // Portas: vão + folha + arco de abertura (verificar sentido em obra)
+        // Portas: vão + folha + arco (dobradiça e lado escolhidos no editor, ou estimados)
         for p in plan.portas {
             let a = v(p.a), b = v(p.b)
             let w = simd_length(b - a)
             guard w > 0.05 else { continue }
-            let n = inwardNormal(a, b)
+            let d = simd_normalize(b - a)
+            let nPlus = SIMD2(-d.y, d.x)
+            let n: SIMD2<Double> = p.lado.map { $0 >= 0 ? nPlus : -nPlus } ?? inwardNormal(a, b)
+            let hinge = (p.dobradica == "b") ? b : a
+            let free = (p.dobradica == "b") ? a : b
             out.append(.line(layer: "PORTAS", a: a, b: b))
-            out.append(.line(layer: "PORTAS", a: a, b: a + n * w))
-            let angB = atan2(b.y - a.y, b.x - a.x) * 180 / .pi
+            out.append(.line(layer: "PORTAS", a: hinge, b: hinge + n * w))
+            let angF = atan2(free.y - hinge.y, free.x - hinge.x) * 180 / .pi
             let angN = atan2(n.y, n.x) * 180 / .pi
-            var delta = angN - angB
+            var delta = angN - angF
             while delta > 180 { delta -= 360 }
             while delta <= -180 { delta += 360 }
             if delta > 0 {
-                out.append(.arc(layer: "PORTAS", center: a, radius: w, startDeg: angB, endDeg: angN))
+                out.append(.arc(layer: "PORTAS", center: hinge, radius: w, startDeg: angF, endDeg: angN))
             } else {
-                out.append(.arc(layer: "PORTAS", center: a, radius: w, startDeg: angN, endDeg: angB))
+                out.append(.arc(layer: "PORTAS", center: hinge, radius: w, startDeg: angN, endDeg: angF))
             }
             out.append(.text(layer: "IDS", at: (a + b) / 2 - n * 0.15, height: 0.08,
                              angleDeg: readableAngle(b - a),
@@ -146,6 +150,22 @@ enum PlanDrawing {
             }
         }
         return out
+    }
+
+    /// Lado (+1/-1, relativo à normal (-dy,dx) de a→b) virado para o centro da divisão mais próxima.
+    static func inwardSide(a: SIMD2<Double>, b: SIMD2<Double>, plan: PlanModel) -> Int {
+        let d = simd_normalize(b - a)
+        let n = SIMD2(-d.y, d.x)
+        let mid = (a + b) / 2
+        let target: SIMD2<Double>
+        let centers = plan.divisoes.map { SIMD2($0.centro[0], $0.centro[1]) }
+        if let c = centers.min(by: { simd_length($0 - mid) < simd_length($1 - mid) }) {
+            target = c
+        } else {
+            let mids = plan.paredes.map { (SIMD2($0.a[0], $0.a[1]) + SIMD2($0.b[0], $0.b[1])) / 2 }
+            target = mids.isEmpty ? mid : mids.reduce(.zero, +) / Double(mids.count)
+        }
+        return simd_dot(target - mid, n) >= 0 ? 1 : -1
     }
 
     static func bounds(_ prims: [Primitive]) -> (SIMD2<Double>, SIMD2<Double>) {
@@ -235,7 +255,7 @@ enum DXFWriter {
 
 enum PDFPlanWriter {
 
-    private struct Frame {
+    struct Frame {
         let lo: SIMD2<Double>
         let scale: Double
         let originX: Double
@@ -272,7 +292,7 @@ enum PDFPlanWriter {
         PlanDrawing.layers.first(where: { $0.name == layer })?.uiColor ?? .black
     }
 
-    private static func drawPage(_ cg: CGContext, prims: [Primitive], frame: Frame, title: String, margin: Double) {
+    static func drawPage(_ cg: CGContext, prims: [Primitive], frame: Frame, title: String, margin: Double) {
         let scaleText: String = String(format: "%.0f", frame.scale)
         let header: String = title + "   •   unidades: metros   •   escala gráfica: 1 m = " + scaleText + " pt   •   P# = paredes (para medidas mestras)"
         let headerAttrs: [NSAttributedString.Key: Any] = [

@@ -1,0 +1,375 @@
+import UIKit
+import ARKit
+import simd
+
+/// Fim de levantamento: mostra a planta, deixa escolher o sentido de cada porta e pede as medidas
+/// mestras do laser (escritas à mão ou recebidas por Bluetooth do Bosch). Depois gera os ficheiros.
+final class PlanEditorViewController: UITableViewController, UITextFieldDelegate {
+
+    private var built: SurveyExporter.Built
+    private let folder: URL
+    private let cloud: AnchoredCloud?
+    private let anchors: [ARAnchor]
+    private let meshes: [ARMeshAnchor]
+    private let loopClosed: Bool
+    private let depthAvailable: Bool
+
+    private var laserText: [String]
+    private var laserSource: [String]
+    private var fields: [Int: UITextField] = [:]
+    private var activeField: Int?
+    private let planImageView = UIImageView()
+    private let laser = BoschLaser.shared
+    private let workQueue = DispatchQueue(label: "pt.levantamento.export", qos: .userInitiated)
+
+    private enum Section: Int, CaseIterable { case plan, doors, measures, finish }
+
+    init(built: SurveyExporter.Built, folder: URL, cloud: AnchoredCloud?, anchors: [ARAnchor],
+         meshes: [ARMeshAnchor], loopClosed: Bool, depthAvailable: Bool) {
+        self.built = built
+        self.folder = folder
+        self.cloud = cloud
+        self.anchors = anchors
+        self.meshes = meshes
+        self.loopClosed = loopClosed
+        self.depthAvailable = depthAvailable
+        self.laserText = Array(repeating: "", count: built.plan.paredes.count)
+        self.laserSource = Array(repeating: "manual", count: built.plan.paredes.count)
+        super.init(style: .insetGrouped)
+        // Sentido das portas: começa pela estimativa automática (abre para o interior, dobradiça no início)
+        for i in built.plan.portas.indices where self.built.plan.portas[i].lado == nil {
+            let p = self.built.plan.portas[i]
+            self.built.plan.portas[i].lado = PlanDrawing.inwardSide(a: SIMD2(p.a[0], p.a[1]), b: SIMD2(p.b[0], p.b[1]), plan: built.plan)
+            self.built.plan.portas[i].dobradica = "a"
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) não usado") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Rever levantamento"
+        navigationItem.hidesBackButton = true
+        tableView.keyboardDismissMode = .interactive
+        planImageView.contentMode = .scaleAspectFit
+        planImageView.backgroundColor = .white
+        planImageView.layer.cornerRadius = 8
+        planImageView.clipsToBounds = true
+        redrawPlan()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        navigationController?.setNavigationBarHidden(false, animated: animated)
+        laser.onChange = { [weak self] in
+            self?.tableView.reloadSections(IndexSet(integer: Section.measures.rawValue), with: .none)
+        }
+        laser.onMeasurement = { [weak self] m in self?.receiveLaser(m) }
+    }
+
+    // MARK: - Planta
+
+    private func redrawPlan() {
+        let prims = PlanDrawing.primitives(for: built.plan)
+        let (lo, hi) = PlanDrawing.bounds(prims)
+        let size = CGSize(width: 1000, height: 900)
+        let margin = 40.0, header = 50.0
+        let w = max(hi.x - lo.x, 0.5), h = max(hi.y - lo.y, 0.5)
+        let scale = min((Double(size.width) - 2 * margin) / w, (Double(size.height) - 2 * margin - header) / h)
+        let frame = PDFPlanWriter.Frame(lo: lo, scale: scale, originX: margin, originY: Double(size.height) - margin)
+        let img = UIGraphicsImageRenderer(size: size).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            PDFPlanWriter.drawPage(ctx.cgContext, prims: prims, frame: frame, title: "Pré-visualização", margin: margin)
+        }
+        planImageView.image = img
+    }
+
+    // MARK: - Portas (4 variantes)
+
+    private static let variants: [(String, Int)] = [("a", 1), ("a", -1), ("b", 1), ("b", -1)]
+
+    private func variantImage(door p: PlanOpening, hinge: String, side: Int, selected: Bool) -> UIImage {
+        let size = CGSize(width: 56, height: 56)
+        let theta = atan2(p.b[1] - p.a[1], p.b[0] - p.a[0])
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            let cg = ctx.cgContext
+            cg.translateBy(x: size.width / 2, y: size.height / 2)
+            cg.scaleBy(x: 1, y: -1)                       // Y da planta para cima
+            cg.rotate(by: CGFloat(theta))                 // porta ao longo do eixo X local
+            let u: CGFloat = 11
+            let color = selected ? UIColor.systemBlue : UIColor.label
+            // parede com o vão
+            cg.setStrokeColor(UIColor.secondaryLabel.cgColor)
+            cg.setLineWidth(4)
+            cg.move(to: CGPoint(x: -2.3 * u, y: 0)); cg.addLine(to: CGPoint(x: -u, y: 0))
+            cg.move(to: CGPoint(x: u, y: 0)); cg.addLine(to: CGPoint(x: 2.3 * u, y: 0))
+            cg.strokePath()
+            // folha + arco
+            let hx: CGFloat = hinge == "a" ? -u : u
+            let fx: CGFloat = hinge == "a" ? u : -u
+            let sy: CGFloat = CGFloat(side) * 2 * u
+            cg.setStrokeColor(color.cgColor)
+            cg.setLineWidth(2)
+            cg.move(to: CGPoint(x: hx, y: 0)); cg.addLine(to: CGPoint(x: hx, y: sy)); cg.strokePath()
+            let start = atan2(CGFloat(0), fx - hx)
+            let end = atan2(sy, CGFloat(0))
+            cg.setLineWidth(1)
+            cg.addArc(center: CGPoint(x: hx, y: 0), radius: 2 * u, startAngle: start, endAngle: end,
+                      clockwise: (hinge == "a") == (side < 0))
+            cg.strokePath()
+        }
+    }
+
+    @objc private func doorChanged(_ seg: UISegmentedControl) {
+        let i = seg.tag
+        let v = Self.variants[seg.selectedSegmentIndex]
+        built.plan.portas[i].dobradica = v.0
+        built.plan.portas[i].lado = v.1
+        for k in 0..<Self.variants.count {
+            let vv = Self.variants[k]
+            seg.setImage(variantImage(door: built.plan.portas[i], hinge: vv.0, side: vv.1, selected: k == seg.selectedSegmentIndex)
+                            .withRenderingMode(.alwaysOriginal), forSegmentAt: k)
+        }
+        redrawPlan()
+    }
+
+    // MARK: - Medidas mestras
+
+    private func parse(_ s: String) -> Double? {
+        Double(s.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces))
+    }
+
+    private func diffText(_ i: Int) -> (String, UIColor) {
+        guard let laserV = parse(laserText[i]) else { return ("", .secondaryLabel) }
+        let d = (built.plan.paredes[i].comprimento - laserV) * 100
+        let txt = String(format: "%+.1f cm", d).replacingOccurrences(of: ".", with: ",")
+        if abs(d) <= 2 { return ("✓ \(txt)", .systemGreen) }
+        if abs(d) <= 5 { return ("⚠︎ \(txt)", .systemOrange) }
+        return ("✗ \(txt) — confirme ou repita o scan", .systemRed)
+    }
+
+    private func receiveLaser(_ m: Double) {
+        let target = activeField ?? laserText.firstIndex(where: { $0.isEmpty })
+        guard let i = target else { return }
+        laserText[i] = String(format: "%.3f", m).replacingOccurrences(of: ".", with: ",")
+        laserSource[i] = "bluetooth"
+        let next = laserText.indices.first(where: { $0 > i && laserText[$0].isEmpty })
+        tableView.reloadRows(at: [IndexPath(row: i + 1, section: Section.measures.rawValue)], with: .none)
+        if let n = next {
+            activeField = n
+            tableView.scrollToRow(at: IndexPath(row: n + 1, section: Section.measures.rawValue), at: .middle, animated: true)
+            fields[n]?.becomeFirstResponder()
+        }
+    }
+
+    @objc private func fieldChanged(_ f: UITextField) {
+        laserText[f.tag] = f.text ?? ""
+        laserSource[f.tag] = "manual"
+        if let cell = tableView.cellForRow(at: IndexPath(row: f.tag + 1, section: Section.measures.rawValue)),
+           let label = cell.contentView.viewWithTag(9000 + f.tag) as? UILabel {
+            let (t, c) = diffText(f.tag); label.text = t; label.textColor = c
+        }
+    }
+
+    func textFieldDidBeginEditing(_ textField: UITextField) { activeField = textField.tag }
+
+    // MARK: - Tabela
+
+    override func numberOfSections(in tableView: UITableView) -> Int { Section.allCases.count }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        switch Section(rawValue: section)! {
+        case .plan: return "Planta"
+        case .doors: return built.plan.portas.isEmpty ? nil : "Sentido de abertura das portas"
+        case .measures: return "Medidas mestras (laser)"
+        case .finish: return nil
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        switch Section(rawValue: section)! {
+        case .doors: return built.plan.portas.isEmpty ? nil : "Escolha o desenho igual à porta real, olhando para a planta acima."
+        case .measures: return "Meça pelo menos 2 paredes por divisão, uma em cada sentido, parede a parede a meia altura. Com o Bosch ligado, cada disparo preenche o campo ativo e passa ao seguinte."
+        default: return nil
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        switch Section(rawValue: section)! {
+        case .plan: return 1
+        case .doors: return built.plan.portas.count
+        case .measures: return built.plan.paredes.count + 1
+        case .finish: return 1
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.selectionStyle = .none
+        let cv = cell.contentView
+        switch Section(rawValue: indexPath.section)! {
+
+        case .plan:
+            planImageView.translatesAutoresizingMaskIntoConstraints = false
+            cv.addSubview(planImageView)
+            NSLayoutConstraint.activate([
+                planImageView.topAnchor.constraint(equalTo: cv.topAnchor, constant: 8),
+                planImageView.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -8),
+                planImageView.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 8),
+                planImageView.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -8),
+                planImageView.heightAnchor.constraint(equalTo: planImageView.widthAnchor, multiplier: 0.9)
+            ])
+
+        case .doors:
+            let i = indexPath.row
+            let p = built.plan.portas[i]
+            let label = UILabel()
+            label.text = "\(p.id)\n\(String(format: "%.2f", p.largura).replacingOccurrences(of: ".", with: ",")) m"
+            label.numberOfLines = 2
+            label.font = .preferredFont(forTextStyle: .subheadline)
+            let seg = UISegmentedControl()
+            let current = Self.variants.firstIndex(where: { $0.0 == (p.dobradica ?? "a") && $0.1 == (p.lado ?? 1) }) ?? 0
+            for (k, v) in Self.variants.enumerated() {
+                seg.insertSegment(with: variantImage(door: p, hinge: v.0, side: v.1, selected: k == current)
+                                    .withRenderingMode(.alwaysOriginal), at: k, animated: false)
+            }
+            seg.selectedSegmentIndex = current
+            seg.tag = i
+            seg.addTarget(self, action: #selector(doorChanged(_:)), for: .valueChanged)
+            let row = UIStackView(arrangedSubviews: [label, seg])
+            row.spacing = 12
+            row.alignment = .center
+            row.translatesAutoresizingMaskIntoConstraints = false
+            cv.addSubview(row)
+            label.widthAnchor.constraint(equalToConstant: 64).isActive = true
+            seg.heightAnchor.constraint(equalToConstant: 60).isActive = true
+            NSLayoutConstraint.activate([
+                row.topAnchor.constraint(equalTo: cv.topAnchor, constant: 8),
+                row.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -8),
+                row.leadingAnchor.constraint(equalTo: cv.layoutMarginsGuide.leadingAnchor),
+                row.trailingAnchor.constraint(equalTo: cv.layoutMarginsGuide.trailingAnchor)
+            ])
+
+        case .measures:
+            if indexPath.row == 0 {
+                var conf = UIListContentConfiguration.subtitleCell()
+                conf.text = "Medidor Bosch: \(laser.state.rawValue)"
+                conf.secondaryText = laser.deviceName
+                cell.contentConfiguration = conf
+                let b = UIButton(type: .system)
+                b.setTitle(laser.state == .ready ? "Desligar" : "Ligar", for: .normal)
+                b.addAction(UIAction { [weak self] _ in
+                    guard let self else { return }
+                    if self.laser.state == .ready { self.laser.disconnect() } else { self.laser.connect() }
+                }, for: .touchUpInside)
+                b.sizeToFit()
+                cell.accessoryView = b
+                return cell
+            }
+            let i = indexPath.row - 1
+            let w = built.plan.paredes[i]
+            let name = UILabel()
+            name.text = "\(w.id) · DIV. \(w.divisao)\nscan \(String(format: "%.3f", w.comprimento).replacingOccurrences(of: ".", with: ",")) m"
+            name.numberOfLines = 2
+            name.font = .preferredFont(forTextStyle: .subheadline)
+            let f = UITextField()
+            f.placeholder = "laser (m)"
+            f.keyboardType = .decimalPad
+            f.borderStyle = .roundedRect
+            f.font = .monospacedDigitSystemFont(ofSize: 17, weight: .regular)
+            f.text = laserText[i]
+            f.tag = i
+            f.delegate = self
+            f.addTarget(self, action: #selector(fieldChanged(_:)), for: .editingChanged)
+            fields[i] = f
+            let diff = UILabel()
+            diff.tag = 9000 + i
+            diff.font = .preferredFont(forTextStyle: .caption1)
+            diff.numberOfLines = 2
+            let (t, c) = diffText(i); diff.text = t; diff.textColor = c
+            let right = UIStackView(arrangedSubviews: [f, diff])
+            right.axis = .vertical
+            right.spacing = 2
+            let row = UIStackView(arrangedSubviews: [name, right])
+            row.spacing = 12
+            row.alignment = .center
+            row.translatesAutoresizingMaskIntoConstraints = false
+            cv.addSubview(row)
+            f.widthAnchor.constraint(equalToConstant: 130).isActive = true
+            NSLayoutConstraint.activate([
+                row.topAnchor.constraint(equalTo: cv.topAnchor, constant: 8),
+                row.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -8),
+                row.leadingAnchor.constraint(equalTo: cv.layoutMarginsGuide.leadingAnchor),
+                row.trailingAnchor.constraint(equalTo: cv.layoutMarginsGuide.trailingAnchor)
+            ])
+
+        case .finish:
+            var conf = UIButton.Configuration.filled()
+            conf.title = "Gerar planta e partilhar"
+            conf.cornerStyle = .large
+            conf.buttonSize = .large
+            let b = UIButton(configuration: conf, primaryAction: UIAction { [weak self] _ in self?.generate() })
+            b.translatesAutoresizingMaskIntoConstraints = false
+            cv.addSubview(b)
+            NSLayoutConstraint.activate([
+                b.topAnchor.constraint(equalTo: cv.topAnchor, constant: 8),
+                b.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -8),
+                b.leadingAnchor.constraint(equalTo: cv.layoutMarginsGuide.leadingAnchor),
+                b.trailingAnchor.constraint(equalTo: cv.layoutMarginsGuide.trailingAnchor)
+            ])
+        }
+        return cell
+    }
+
+    // MARK: - Gerar
+
+    private func generate() {
+        view.endEditing(true)
+        var measures: [MasterMeasure] = []
+        for (i, w) in built.plan.paredes.enumerated() {
+            if let v = parse(laserText[i]), v > 0 {
+                measures.append(MasterMeasure(parede: w.id, scan: w.comprimento, laser: v, origem: laserSource[i]))
+            }
+        }
+        built.plan.medidasMestras = measures
+
+        let wait = UIAlertController(title: "A gerar ficheiros…", message: "Planta, nuvem corrigida e ZIP.", preferredStyle: .alert)
+        present(wait, animated: true)
+        let b = built, folder = folder, cloud = cloud, anchors = anchors, meshes = meshes
+        let loop = loopClosed, depth = depthAvailable
+        workQueue.async {
+            let result: Result<ExportResult, Error> = Result {
+                try SurveyExporter.write(b, folder: folder, cloud: cloud, anchors: anchors,
+                                         meshAnchors: meshes, loopClosed: loop, depthAvailable: depth)
+            }
+            DispatchQueue.main.async { [weak self] in
+                wait.dismiss(animated: true) {
+                    switch result {
+                    case .success(let r): self?.share(r)
+                    case .failure(let e):
+                        let a = UIAlertController(title: "Erro", message: e.localizedDescription, preferredStyle: .alert)
+                        a.addAction(UIAlertAction(title: "OK", style: .default))
+                        self?.present(a, animated: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private func share(_ result: ExportResult) {
+        let activity = UIActivityViewController(activityItems: result.shareItems, applicationActivities: nil)
+        activity.popoverPresentationController?.sourceView = view
+        activity.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 80, width: 1, height: 1)
+        activity.completionWithItemsHandler = { [weak self] _, _, _, _ in
+            let done = UIAlertController(title: "Levantamento guardado",
+                                         message: "\(result.summary)\n\nFicheiros › No meu iPhone › Levantamento LiDAR › \(result.folder.lastPathComponent)",
+                                         preferredStyle: .alert)
+            done.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+                self?.navigationController?.popToRootViewController(animated: true)
+            })
+            self?.present(done, animated: true)
+        }
+        present(activity, animated: true)
+    }
+}

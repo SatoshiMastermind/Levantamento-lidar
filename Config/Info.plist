@@ -22,6 +22,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>O Bluetooth liga ao medidor laser para receber as medidas mestras.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>A câmara e o sensor LiDAR são usados para medir e modelar os espaços.</string>
 	<key>UIFileSharingEnabled</key>

@@ -2,19 +2,21 @@ import UIKit
 import ARKit
 import RealityKit
 
-/// Modo "Nuvem de pontos HD": usa diretamente o sensor LiDAR (profundidade + malha classificada)
-/// sem a simplificação do RoomPlan. Ideal para máxima fidelidade e para o desenho fino da planta.
+/// Modo "Nuvem de pontos HD": profundidade LiDAR ancorada (deriva corrigida), malha colorida
+/// por tipo de superfície durante a captura, avisos de qualidade e fecho de volta no fim.
 final class PointCloudViewController: UIViewController {
 
     private var arView: ARView!
     private var handler: LiDARSessionHandler?
     private var folder: URL?
     private let queue = DispatchQueue(label: "pt.levantamento.nuvem", qos: .userInitiated)
-    private var uiTimer: Timer?
+    private let overlay = MeshOverlay()
     private var paused = false
+    private var started = false
 
     private let statusLabel = UILabel()
-    private let trackingLabel = UILabel()
+    private let warningLabel = UILabel()
+    private let legend = UILabel()
     private let pauseButton = UIButton(type: .system)
     private let finishButton = UIButton(type: .system)
     private let cancelButton = UIButton(type: .system)
@@ -28,21 +30,22 @@ final class PointCloudViewController: UIViewController {
             let photos = f.appendingPathComponent("fotos", isDirectory: true)
             if (try? FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)) != nil {
                 folder = f
-                handler = LiDARSessionHandler(accumulator: PointCloudAccumulator(voxelSize: 0.02, photoFolder: photos))
+                handler = LiDARSessionHandler(cloud: AnchoredCloud(photoFolder: photos))
             }
         }
 
         arView = ARView(frame: view.bounds, cameraMode: .ar, automaticallyConfigureSession: false)
         arView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        arView.debugOptions.insert(.showSceneUnderstanding)   // mostra a malha a ser construída
+        arView.scene.addAnchor(overlay.root)
         view.addSubview(arView)
 
         if let handler {
-            handler.onTrackingMessage = { [weak self] msg in
-                DispatchQueue.main.async {
-                    self?.trackingLabel.isHidden = (msg == nil)
-                    self?.trackingLabel.text = msg.map { "  \($0)  " }
-                }
+            handler.session = arView.session
+            handler.onStatus = { [weak self] warning, stats in
+                DispatchQueue.main.async { self?.showStatus(warning: warning, stats: stats) }
+            }
+            handler.onMeshAnchors = { [weak self] anchors in
+                DispatchQueue.main.async { self?.overlay.update(anchors) }
             }
             handler.onError = { [weak self] err in
                 DispatchQueue.main.async { self?.showMessage("Erro do LiDAR: \(err.localizedDescription)", then: nil) }
@@ -50,7 +53,6 @@ final class PointCloudViewController: UIViewController {
             arView.session.delegate = handler
             arView.session.delegateQueue = queue
         }
-
         setupOverlay()
     }
 
@@ -68,7 +70,7 @@ final class PointCloudViewController: UIViewController {
             }
             return
         }
-        if uiTimer == nil { startSession() }
+        if !started { started = true; startSession() }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -89,47 +91,41 @@ final class PointCloudViewController: UIViewController {
         config.worldAlignment = .gravity
         config.planeDetection = [.horizontal, .vertical]
         arView.session.run(config, options: [.resetTracking, .removeExistingAnchors])
-
-        uiTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.refreshStats()
-        }
     }
 
     // MARK: - Interface
 
     private func setupOverlay() {
-        for l in [statusLabel, trackingLabel] {
+        for l in [statusLabel, warningLabel, legend] {
             l.textColor = .white
             l.textAlignment = .center
             l.numberOfLines = 0
-            l.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+            l.backgroundColor = UIColor.black.withAlphaComponent(0.55)
             l.layer.cornerRadius = 10
             l.clipsToBounds = true
         }
         statusLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
-        trackingLabel.font = .preferredFont(forTextStyle: .subheadline)
-        trackingLabel.textColor = .systemYellow
-        trackingLabel.isHidden = true
+        warningLabel.font = .preferredFont(forTextStyle: .subheadline)
+        warningLabel.textColor = .systemYellow
+        warningLabel.isHidden = true
+        legend.font = .systemFont(ofSize: 12, weight: .medium)
+        legend.attributedText = Self.legendText()
 
         var pc = UIButton.Configuration.gray(); pc.title = "Pausar"; pc.cornerStyle = .capsule
         pauseButton.configuration = pc
         pauseButton.addTarget(self, action: #selector(pauseTapped), for: .touchUpInside)
-
         var fc = UIButton.Configuration.filled(); fc.title = "Concluir"; fc.cornerStyle = .capsule; fc.buttonSize = .large
         finishButton.configuration = fc
         finishButton.addTarget(self, action: #selector(finishTapped), for: .touchUpInside)
-
         var cc = UIButton.Configuration.gray(); cc.title = "Cancelar"; cc.cornerStyle = .capsule
         cancelButton.configuration = cc
         cancelButton.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)
-
         spinner.color = .white
         spinner.hidesWhenStopped = true
 
         let bottom = UIStackView(arrangedSubviews: [pauseButton, finishButton])
         bottom.spacing = 16
-
-        [statusLabel, trackingLabel, bottom, cancelButton, spinner].forEach {
+        [statusLabel, warningLabel, legend, bottom, cancelButton, spinner].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview($0)
         }
@@ -138,31 +134,38 @@ final class PointCloudViewController: UIViewController {
             statusLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             statusLabel.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32),
             statusLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
-
-            trackingLabel.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 8),
-            trackingLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            trackingLabel.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32),
-
-            cancelButton.topAnchor.constraint(equalTo: trackingLabel.bottomAnchor, constant: 8),
+            warningLabel.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 8),
+            warningLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            warningLabel.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32),
+            cancelButton.topAnchor.constraint(equalTo: warningLabel.bottomAnchor, constant: 8),
             cancelButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-
+            legend.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -12),
+            legend.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            legend.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -24),
             bottom.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
             bottom.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-
             spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor)
         ])
         statusLabel.text = "  A iniciar o LiDAR…  "
     }
 
-    private func refreshStats() {
-        guard let handler else { return }
-        let isPaused = paused
-        queue.async {
-            let acc = handler.accumulator
-            let text = "  \(isPaused ? "PAUSA" : "A captar") • \(formatCount(acc.pointCount)) pontos • \(acc.framesUsed) leituras • \(acc.photos.count) fotos  "
-            DispatchQueue.main.async { [weak self] in self?.statusLabel.text = text }
+    private static func legendText() -> NSAttributedString {
+        let s = NSMutableAttributedString(string: "  ")
+        var seen = Set<String>()
+        for (_, color, name) in MeshOverlay.palette where !seen.contains(name) && name != "Assento" {
+            seen.insert(name)
+            s.append(NSAttributedString(string: "■ ", attributes: [.foregroundColor: color]))
+            s.append(NSAttributedString(string: "\(name)   ", attributes: [.foregroundColor: UIColor.white]))
         }
+        return s
+    }
+
+    private func showStatus(warning: String?, stats: AnchoredCloud.Stats) {
+        let state = paused ? "PAUSA" : "A captar"
+        statusLabel.text = "  \(state) • \(formatCount(stats.points)) pts • \(stats.keyframes) âncoras • \(stats.photos) fotos  "
+        warningLabel.isHidden = (warning == nil)
+        warningLabel.text = warning.map { "  ⚠︎ \($0)  " }
     }
 
     // MARK: - Ações
@@ -175,7 +178,6 @@ final class PointCloudViewController: UIViewController {
         var c = pauseButton.configuration
         c?.title = paused ? "Continuar" : "Pausar"
         pauseButton.configuration = c
-        refreshStats()
     }
 
     @objc private func cancelTapped() {
@@ -183,7 +185,6 @@ final class PointCloudViewController: UIViewController {
         alert.addAction(UIAlertAction(title: "Continuar", style: .cancel))
         alert.addAction(UIAlertAction(title: "Descartar", style: .destructive) { [weak self] _ in
             guard let self else { return }
-            self.uiTimer?.invalidate()
             self.arView.session.pause()
             if let f = self.folder { try? FileManager.default.removeItem(at: f) }
             self.navigationController?.popViewController(animated: true)
@@ -192,39 +193,72 @@ final class PointCloudViewController: UIViewController {
     }
 
     @objc private func finishTapped() {
+        let alert = UIAlertController(
+            title: "Fechar a volta",
+            message: "Para corrigir a deriva, volte ao ponto onde começou e aponte para a mesma zona durante uns segundos. Quando lá estiver, toque em \"Estou no início\".",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Estou no início", style: .default) { [weak self] _ in
+            self?.closeLoopCountdown(5)
+        })
+        alert.addAction(UIAlertAction(title: "Concluir sem fechar", style: .destructive) { [weak self] _ in
+            self?.finishCapture(loopClosed: false)
+        })
+        alert.addAction(UIAlertAction(title: "Continuar a captar", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    private func closeLoopCountdown(_ n: Int) {
+        finishButton.isEnabled = false
+        pauseButton.isEnabled = false
+        if n <= 0 { finishCapture(loopClosed: true); return }
+        statusLabel.text = "  A fechar a volta… mantenha o telemóvel apontado (\(n))  "
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.closeLoopCountdown(n - 1) }
+    }
+
+    private func finishCapture(loopClosed: Bool) {
         guard let handler, let folder else { return }
         finishButton.isEnabled = false
         pauseButton.isEnabled = false
         cancelButton.isEnabled = false
-        uiTimer?.invalidate()
         spinner.startAnimating()
-        statusLabel.text = "  A gravar nuvem de pontos e malha…  "
+        statusLabel.text = "  A corrigir a deriva e a gravar…  "
 
-        let meshes = (arView.session.currentFrame?.anchors ?? []).compactMap { $0 as? ARMeshAnchor }
+        let anchors = arView.session.currentFrame?.anchors ?? []
+        let meshes = anchors.compactMap { $0 as? ARMeshAnchor }
         arView.session.pause()
 
         queue.async {
             handler.capturing = false
-            let acc = handler.accumulator
+            let cloud = handler.cloud
             var files: [URL] = []
             var notes: [String] = []
+            var report: AnchoredCloud.DriftReport?
 
             let ply = folder.appendingPathComponent("nuvem_lidar.ply")
-            do { try acc.writePLY(to: ply); files.append(ply) } catch { notes.append("PLY: \(error.localizedDescription)") }
+            do { report = try cloud.finalize(anchors: anchors, writePLYTo: ply); files.append(ply) }
+            catch { notes.append("PLY: \(error.localizedDescription)") }
 
+            if let report {
+                let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+                let url = folder.appendingPathComponent("deriva.json")
+                if (try? enc.encode(report).write(to: url)) != nil { files.append(url) }
+            }
             if !meshes.isEmpty {
                 let obj = folder.appendingPathComponent("malha_lidar.obj")
-                do { try MeshOBJWriter.write(meshes, to: obj); files.append(obj) } catch { notes.append("OBJ: \(error.localizedDescription)") }
+                do { try MeshOBJWriter.write(meshes, to: obj); files.append(obj) }
+                catch { notes.append("OBJ: \(error.localizedDescription)") }
             }
-
             let poses = folder.appendingPathComponent("fotos/poses.json")
-            do { try acc.writePhotoIndex(to: poses); files.append(poses) } catch { notes.append("Poses: \(error.localizedDescription)") }
+            if (try? cloud.writePhotoIndex(to: poses)) != nil { files.append(poses) }
 
             let info = """
-            Nuvem de pontos HD - LiDAR iPhone
-            Pontos (voxels de \(acc.voxelSize) m, media das leituras): \(acc.pointCount)
-            Leituras de profundidade integradas: \(acc.framesUsed)
-            Fotografias de referencia: \(acc.photos.count)
+            Nuvem de pontos HD - LiDAR iPhone (v1.2, nuvem ancorada)
+            Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
+            Leituras de profundidade integradas: \(cloud.stats.frames)
+            Ancoras (keyframes): \(cloud.stats.keyframes)
+            Volta fechada no ponto inicial: \(loopClosed ? "sim" : "nao")
+            Correcao de deriva media / maxima: \(report.map { "\($0.correcaoMediaCm) / \($0.correcaoMaximaCm) cm" } ?? "-")
+            Fotografias de referencia: \(cloud.stats.photos)
             Malha LiDAR: \(meshes.count) blocos
             Coordenadas em metros, eixo Y vertical (gravidade).
             \(notes.joined(separator: "\n"))
@@ -234,8 +268,8 @@ final class PointCloudViewController: UIViewController {
             files.append(infoURL)
 
             let zip = try? SurveyFolders.zip(folder)
-            let result = ExportResult(folder: folder, files: files, zip: zip,
-                                      summary: "\(formatCount(acc.pointCount)) pontos • \(acc.photos.count) fotos")
+            let summary = "\(formatCount(cloud.stats.points)) pontos • deriva corrigida até \(report.map { "\($0.correcaoMaximaCm) cm" } ?? "-")"
+            let result = ExportResult(folder: folder, files: files, zip: zip, summary: summary)
 
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }

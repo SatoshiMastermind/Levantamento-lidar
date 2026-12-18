@@ -4,10 +4,13 @@ import CoreImage
 import ImageIO
 import simd
 
-/// Acumula, a partir do sensor de profundidade LiDAR, uma nuvem de pontos colorida em grelha (voxel).
-/// Cada voxel guarda a MÉDIA de todas as leituras que lá caem — várias passagens reduzem o ruído.
-/// Também guarda fotografias-chave com a pose exata da câmara (para referência e fotogrametria).
-final class PointCloudAccumulator {
+/// Nuvem de pontos LiDAR "ancorada".
+///
+/// Em vez de fixar cada ponto logo nas coordenadas do mundo (o que congela a deriva do seguimento),
+/// os pontos são guardados em coordenadas LOCAIS de keyframes. Cada keyframe é um ARAnchor que o
+/// ARKit vai corrigindo quando reconhece zonas por onde já passou (fecho de volta). No fim, cada
+/// keyframe é reposicionado com a transformação corrigida da sua âncora e só então tudo é fundido.
+final class AnchoredCloud {
 
     struct Voxel {
         var sx: Float = 0, sy: Float = 0, sz: Float = 0
@@ -15,60 +18,104 @@ final class PointCloudAccumulator {
         var n: UInt32 = 0
     }
 
-    let voxelSize: Float
+    final class Keyframe {
+        let id: UUID
+        let initial: simd_float4x4
+        var voxels: [Int64: Voxel] = [:]
+        init(id: UUID, initial: simd_float4x4) { self.id = id; self.initial = initial }
+    }
+
+    struct Stats {
+        var points = 0
+        var frames = 0
+        var keyframes = 0
+        var photos = 0
+        var goodDepthRatio: Float = 1     // fração de pixels com confiança alta no último frame
+        var speed: Float = 0              // m/s
+    }
+
+    // Parâmetros
+    let localVoxel: Float
+    let outputVoxel: Float
+    let pixelStride: Int
     let minDepth: Float = 0.25
-    let maxDepth: Float = 4.5          // o LiDAR é mais preciso de perto
-    private(set) var voxels: [Int64: Voxel] = [:]
-    private(set) var framesUsed = 0
+    let maxDepth: Float = 4.5
+    let keyframeDistance: Float = 0.5
+    let keyframeAngle: Float = 20
+
+    /// Chamado (na fila de processamento) quando é preciso acrescentar uma âncora à sessão.
+    var requestAnchor: ((ARAnchor) -> Void)?
+
+    private(set) var keyframes: [Keyframe] = []
+    private var current: Keyframe?
+    private(set) var stats = Stats()
     private(set) var photos: [[String: Any]] = []
 
     private var lastTransform: simd_float4x4?
     private var lastTimestamp: TimeInterval = 0
     private var lastPhotoTransform: simd_float4x4?
-    private let photoFolder: URL
+    private let photoFolder: URL?
     private let ciContext = CIContext()
 
-    init(voxelSize: Float, photoFolder: URL) {
-        self.voxelSize = voxelSize
+    init(localVoxel: Float = 0.025, outputVoxel: Float = 0.02, pixelStride: Int = 2, photoFolder: URL?) {
+        self.localVoxel = localVoxel
+        self.outputVoxel = outputVoxel
+        self.pixelStride = pixelStride
         self.photoFolder = photoFolder
     }
 
-    var pointCount: Int { voxels.count }
+    // MARK: - Auxiliares
+
+    static func position(_ t: simd_float4x4) -> SIMD3<Float> { SIMD3(t.columns.3.x, t.columns.3.y, t.columns.3.z) }
 
     private static func moved(_ a: simd_float4x4, _ b: simd_float4x4, dist: Float, angleDeg: Float) -> Bool {
-        let pa = SIMD3<Float>(a.columns.3.x, a.columns.3.y, a.columns.3.z)
-        let pb = SIMD3<Float>(b.columns.3.x, b.columns.3.y, b.columns.3.z)
-        if simd_length(pa - pb) > dist { return true }
+        if simd_length(position(a) - position(b)) > dist { return true }
         let fa = -SIMD3<Float>(a.columns.2.x, a.columns.2.y, a.columns.2.z)
         let fb = -SIMD3<Float>(b.columns.2.x, b.columns.2.y, b.columns.2.z)
-        let cosang = simd_dot(simd_normalize(fa), simd_normalize(fb))
-        return cosang < cos(angleDeg * .pi / 180)
+        return simd_dot(simd_normalize(fa), simd_normalize(fb)) < cos(angleDeg * .pi / 180)
     }
 
-    private func key(_ p: SIMD3<Float>) -> Int64 {
-        let ix = Int64((p.x / voxelSize).rounded(.down)) + (1 << 20)
-        let iy = Int64((p.y / voxelSize).rounded(.down)) + (1 << 20)
-        let iz = Int64((p.z / voxelSize).rounded(.down)) + (1 << 20)
+    private static func key(_ p: SIMD3<Float>, _ size: Float) -> Int64 {
+        let ix = Int64((p.x / size).rounded(.down)) + (1 << 20)
+        let iy = Int64((p.y / size).rounded(.down)) + (1 << 20)
+        let iz = Int64((p.z / size).rounded(.down)) + (1 << 20)
         return (ix << 42) | (iy << 21) | iz
     }
 
-    /// Chamado na fila do delegate da sessão AR.
+    // MARK: - Integração de um frame (chamar sempre na mesma fila)
+
     func process(_ frame: ARFrame) {
         guard case .normal = frame.camera.trackingState else { return }
+        if frame.timestamp - lastTimestamp < 0.12 { return }
         let camT = frame.camera.transform
-        // no máximo ~10 integrações por segundo
-        if frame.timestamp - lastTimestamp < 0.1 { return }
-
-        // Integra apenas quando a câmara se move (evita somar o mesmo frame dezenas de vezes)
-        if let last = lastTransform, !Self.moved(last, camT, dist: 0.03, angleDeg: 3) { return }
+        if let last = lastTransform {
+            let dt = Float(frame.timestamp - lastTimestamp)
+            if dt > 0 { stats.speed = simd_length(Self.position(camT) - Self.position(last)) / dt }
+            if !Self.moved(last, camT, dist: 0.03, angleDeg: 3) { return }
+        }
         lastTransform = camT
         lastTimestamp = frame.timestamp
 
-        guard let depthData = frame.sceneDepth,   // profundidade em bruto (sem suavização temporal)
-              let confMap = depthData.confidenceMap else { return }
+        guard let depthData = frame.sceneDepth, let confMap = depthData.confidenceMap else { return }
+
+        // Keyframe novo?
+        if current == nil || Self.moved(current!.initial, camT, dist: keyframeDistance, angleDeg: keyframeAngle) {
+            let anchor = ARAnchor(name: "kf", transform: camT)
+            let kf = Keyframe(id: anchor.identifier, initial: camT)
+            keyframes.append(kf)
+            current = kf
+            stats.keyframes = keyframes.count
+            requestAnchor?(anchor)
+        }
+        guard let kf = current else { return }
+
+        // Transformação ATUAL da âncora (já com as correções que o ARKit tenha feito até agora)
+        var anchorT = kf.initial
+        for a in frame.anchors where a.identifier == kf.id { anchorT = a.transform; break }
+        let toLocal = anchorT.inverse
+
         let depthMap = depthData.depthMap
         let image = frame.capturedImage
-
         CVPixelBufferLockBaseAddress(depthMap, .readOnly)
         CVPixelBufferLockBaseAddress(confMap, .readOnly)
         CVPixelBufferLockBaseAddress(image, .readOnly)
@@ -90,91 +137,138 @@ final class PointCloudAccumulator {
         let yRow = CVPixelBufferGetBytesPerRowOfPlane(image, 0)
         let uvRow = CVPixelBufferGetBytesPerRowOfPlane(image, 1)
 
-        // Intrínsecos referem-se à imagem a cores; reescala para a resolução do mapa de profundidade.
         let K = frame.camera.intrinsics
         let sxK = Float(dw) / Float(iw), syK = Float(dh) / Float(ih)
         let fx = K[0][0] * sxK, fy = K[1][1] * syK
         let cx = K[2][0] * sxK, cy = K[2][1] * syK
         let imgScaleX = Float(iw) / Float(dw), imgScaleY = Float(ih) / Float(dh)
+        let camToLocal = toLocal * camT
 
-        for v in 0..<dh {
+        var total = 0, good = 0
+        var v = 0
+        while v < dh {
             let dRowPtr = dBase.advanced(by: v * dRow).assumingMemoryBound(to: Float32.self)
             let cRowPtr = cBase.advanced(by: v * cRow).assumingMemoryBound(to: UInt8.self)
-            for u in 0..<dw {
-                // só confiança ALTA (2)
-                guard cRowPtr[u] >= 2 else { continue }
+            var u = 0
+            while u < dw {
+                total += 1
                 let d = dRowPtr[u]
-                guard d >= minDepth, d <= maxDepth else { continue }
+                if cRowPtr[u] >= 2 && d >= minDepth && d <= maxDepth {
+                    good += 1
+                    let xc = (Float(u) - cx) * d / fx
+                    let yc = -(Float(v) - cy) * d / fy
+                    let l4 = camToLocal * SIMD4<Float>(xc, yc, -d, 1)
+                    let p = SIMD3<Float>(l4.x, l4.y, l4.z)
 
-                // Sistema da câmara ARKit: x direita, y cima, z para trás
-                let xc = (Float(u) - cx) * d / fx
-                let yc = -(Float(v) - cy) * d / fy
-                let w4 = camT * SIMD4<Float>(xc, yc, -d, 1)
-                let p = SIMD3<Float>(w4.x, w4.y, w4.z)
+                    let px = min(Int(Float(u) * imgScaleX), iw - 1)
+                    let py = min(Int(Float(v) * imgScaleY), ih - 1)
+                    let Y = Float(yBase.advanced(by: py * yRow + px).assumingMemoryBound(to: UInt8.self).pointee)
+                    let uvPtr = uvBase.advanced(by: (py / 2) * uvRow + (px / 2) * 2).assumingMemoryBound(to: UInt8.self)
+                    let Cb = Float(uvPtr[0]) - 128, Cr = Float(uvPtr[1]) - 128
 
-                // cor (YCbCr → RGB)
-                let px = min(Int(Float(u) * imgScaleX), iw - 1)
-                let py = min(Int(Float(v) * imgScaleY), ih - 1)
-                let Y = Float(yBase.advanced(by: py * yRow + px).assumingMemoryBound(to: UInt8.self).pointee)
-                let uvPtr = uvBase.advanced(by: (py / 2) * uvRow + (px / 2) * 2).assumingMemoryBound(to: UInt8.self)
-                let Cb = Float(uvPtr[0]) - 128, Cr = Float(uvPtr[1]) - 128
-                let R = Y + 1.402 * Cr
-                let G = Y - 0.344136 * Cb - 0.714136 * Cr
-                let B = Y + 1.772 * Cb
-
-                let k = key(p)
-                var vx = voxels[k] ?? Voxel()
-                vx.sx += p.x; vx.sy += p.y; vx.sz += p.z
-                vx.r += R; vx.g += G; vx.b += B
-                vx.n += 1
-                voxels[k] = vx
+                    let k = Self.key(p, localVoxel)
+                    var vx = kf.voxels[k] ?? Voxel()
+                    vx.sx += p.x; vx.sy += p.y; vx.sz += p.z
+                    vx.r += Y + 1.402 * Cr
+                    vx.g += Y - 0.344136 * Cb - 0.714136 * Cr
+                    vx.b += Y + 1.772 * Cb
+                    vx.n += 1
+                    kf.voxels[k] = vx
+                }
+                u += pixelStride
             }
+            v += pixelStride
         }
-        framesUsed += 1
+        stats.frames += 1
+        stats.goodDepthRatio = total > 0 ? Float(good) / Float(total) : 0
+        if stats.frames % 10 == 0 {
+            stats.points = keyframes.reduce(0) { $0 + $1.voxels.count }
+        }
 
-        // Foto-chave a cada ~0,8 m ou 25°
-        if lastPhotoTransform == nil || Self.moved(lastPhotoTransform!, camT, dist: 0.8, angleDeg: 25) {
+        if photoFolder != nil,
+           lastPhotoTransform == nil || Self.moved(lastPhotoTransform!, camT, dist: 0.8, angleDeg: 25) {
             lastPhotoTransform = camT
-            savePhoto(image: image, camera: frame.camera, timestamp: frame.timestamp)
+            savePhoto(image: image, camera: frame.camera, timestamp: frame.timestamp, keyframe: kf.id)
         }
     }
 
-    private func savePhoto(image: CVPixelBuffer, camera: ARCamera, timestamp: TimeInterval) {
-        let index = photos.count + 1
-        let name = String(format: "foto_%04d.jpg", index)
-        let url = photoFolder.appendingPathComponent(name)
+    private func savePhoto(image: CVPixelBuffer, camera: ARCamera, timestamp: TimeInterval, keyframe: UUID) {
+        guard let folder = photoFolder else { return }
+        let name = String(format: "foto_%04d.jpg", photos.count + 1)
         let ci = CIImage(cvPixelBuffer: image)
         guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
               let data = ciContext.jpegRepresentation(of: ci, colorSpace: cs,
                                                       options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.85])
         else { return }
-        try? data.write(to: url)
+        try? data.write(to: folder.appendingPathComponent(name))
         let t = camera.transform
         let K = camera.intrinsics
         photos.append([
             "ficheiro": name,
             "timestamp": timestamp,
+            "keyframe": keyframe.uuidString,
             "resolucao": [CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image)],
-            // matriz 4x4 câmara→mundo, por colunas
             "pose_colunas": [t.columns.0, t.columns.1, t.columns.2, t.columns.3].map { [$0.x, $0.y, $0.z, $0.w] },
             "intrinsecos": ["fx": K[0][0], "fy": K[1][1], "cx": K[2][0], "cy": K[2][1]]
         ])
+        stats.photos = photos.count
     }
 
-    /// PLY binário com x,y,z (float), r,g,b (uchar) e n.º de leituras (uint).
-    func writePLY(to url: URL) throws {
+    // MARK: - Fusão final com as âncoras corrigidas
+
+    struct DriftReport: Codable {
+        var keyframes: Int
+        var correcaoMediaCm: Double
+        var correcaoMaximaCm: Double
+        var ancorasEncontradas: Int
+    }
+
+    /// Reposiciona cada keyframe com a transformação final da sua âncora e funde tudo numa grelha global.
+    /// Grava o PLY e devolve o relatório de deriva corrigida.
+    func finalize(anchors: [ARAnchor], writePLYTo url: URL) throws -> DriftReport {
+        var finalT: [UUID: simd_float4x4] = [:]
+        for a in anchors { finalT[a.identifier] = a.transform }
+
+        var global: [Int64: Voxel] = [:]
+        var corrections: [Double] = []
+        var found = 0
+        for kf in keyframes {
+            let T1: simd_float4x4
+            if let t = finalT[kf.id] { T1 = t; found += 1 } else { T1 = kf.initial }
+            corrections.append(Double(simd_length(Self.position(T1) - Self.position(kf.initial))) * 100)
+            for (_, v) in kf.voxels {
+                let n = Float(v.n)
+                let w4 = T1 * SIMD4<Float>(v.sx / n, v.sy / n, v.sz / n, 1)
+                let p = SIMD3<Float>(w4.x, w4.y, w4.z)
+                let k = Self.key(p, outputVoxel)
+                var g = global[k] ?? Voxel()
+                g.sx += p.x * n; g.sy += p.y * n; g.sz += p.z * n
+                g.r += v.r; g.g += v.g; g.b += v.b
+                g.n += v.n
+                global[k] = g
+            }
+            kf.voxels.removeAll(keepingCapacity: false)   // liberta memória à medida que funde
+        }
+        try Self.writePLY(global, voxelSize: outputVoxel, to: url)
+        stats.points = global.count
+        let mean = corrections.isEmpty ? 0 : corrections.reduce(0, +) / Double(corrections.count)
+        return DriftReport(keyframes: keyframes.count, correcaoMediaCm: (mean * 10).rounded() / 10,
+                           correcaoMaximaCm: ((corrections.max() ?? 0) * 10).rounded() / 10,
+                           ancorasEncontradas: found)
+    }
+
+    /// PLY binário: x,y,z (float), r,g,b (uchar), n.º de leituras (uint). Metros, Y vertical.
+    static func writePLY(_ voxels: [Int64: Voxel], voxelSize: Float, to url: URL) throws {
         var header = "ply\nformat binary_little_endian 1.0\n"
-        header += "comment Nuvem LiDAR iPhone - metros, Y para cima - media por voxel de \(voxelSize) m\n"
+        header += "comment Nuvem LiDAR iPhone (ancorada, deriva corrigida) - metros, Y para cima - media por voxel de \(voxelSize) m\n"
         header += "element vertex \(voxels.count)\n"
         header += "property float x\nproperty float y\nproperty float z\n"
         header += "property uchar red\nproperty uchar green\nproperty uchar blue\n"
         header += "property uint leituras\nend_header\n"
-
         FileManager.default.createFile(atPath: url.path, contents: nil)
         let handle = try FileHandle(forWritingTo: url)
         defer { try? handle.close() }
         handle.write(header.data(using: .ascii)!)
-
         var buf = Data()
         buf.reserveCapacity(1 << 20)
         func clamp(_ x: Float) -> UInt8 { UInt8(max(0, min(255, x.rounded()))) }
@@ -206,37 +300,57 @@ func formatCount(_ n: Int) -> String {
     return f.string(from: NSNumber(value: n)) ?? "\(n)"
 }
 
-/// Delegate da sessão AR separado do ecrã (corre numa fila própria, fora da thread principal).
-final class LiDARSessionHandler: NSObject, ARSessionDelegate {
-    let accumulator: PointCloudAccumulator
-    var capturing = true                       // alterado apenas na fila do delegate
-    var onTrackingMessage: ((String?) -> Void)?
-    var onError: ((Error) -> Void)?
+/// Texto de aviso para o operador, a partir do estado do seguimento e da qualidade da profundidade.
+func captureWarning(tracking: ARCamera.TrackingState, stats: AnchoredCloud.Stats) -> String? {
+    switch tracking {
+    case .notAvailable: return "Localização indisponível"
+    case .limited(let reason):
+        switch reason {
+        case .excessiveMotion: return "Mova o telemóvel mais devagar"
+        case .insufficientFeatures: return "Pouco detalhe visível — aponte para zonas com textura / mais luz"
+        case .initializing: return "A inicializar — mova lentamente"
+        case .relocalizing: return "A relocalizar — volte a uma zona já captada"
+        @unknown default: return "Localização limitada"
+        }
+    case .normal: break
+    }
+    if stats.speed > 0.9 { return "Demasiado rápido — abrande para medir bem" }
+    if stats.frames > 5 && stats.goodDepthRatio < 0.35 {
+        return "Pouca profundidade fiável — vidro, espelho ou parede longe (> 4 m)?"
+    }
+    return nil
+}
 
-    init(accumulator: PointCloudAccumulator) {
-        self.accumulator = accumulator
+/// Delegate da sessão AR do modo HD (fila própria, fora da thread principal).
+final class LiDARSessionHandler: NSObject, ARSessionDelegate {
+    let cloud: AnchoredCloud
+    weak var session: ARSession?
+    var capturing = true                         // alterado apenas na fila do delegate
+    var onStatus: ((String?, AnchoredCloud.Stats) -> Void)?
+    var onMeshAnchors: (([ARMeshAnchor]) -> Void)?
+    var onError: ((Error) -> Void)?
+    private var lastMeshPush: TimeInterval = 0
+    private var lastStatusPush: TimeInterval = 0
+
+    init(cloud: AnchoredCloud) {
+        self.cloud = cloud
+        super.init()
+        cloud.requestAnchor = { [weak self] anchor in
+            DispatchQueue.main.async { self?.session?.add(anchor: anchor) }
+        }
     }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        guard capturing else { return }
-        accumulator.process(frame)
-    }
-
-    func session(_ session: ARSession, cameraDidChangeTrackingState camera: ARCamera) {
-        let message: String?
-        switch camera.trackingState {
-        case .normal: message = nil
-        case .notAvailable: message = "Localização indisponível"
-        case .limited(let reason):
-            switch reason {
-            case .excessiveMotion: message = "Mova o telemóvel mais devagar"
-            case .insufficientFeatures: message = "Pouco detalhe visível — aponte para zonas com textura / mais luz"
-            case .initializing: message = "A inicializar — mova lentamente"
-            case .relocalizing: message = "A relocalizar — volte a uma zona já captada"
-            @unknown default: message = "Localização limitada"
-            }
+        if capturing { cloud.process(frame) }
+        let t = frame.timestamp
+        if t - lastStatusPush > 0.4 {
+            lastStatusPush = t
+            onStatus?(captureWarning(tracking: frame.camera.trackingState, stats: cloud.stats), cloud.stats)
         }
-        onTrackingMessage?(message)
+        if t - lastMeshPush > 1.0 {
+            lastMeshPush = t
+            onMeshAnchors?(frame.anchors.compactMap { $0 as? ARMeshAnchor })
+        }
     }
 
     func session(_ session: ARSession, didFailWithError error: Error) {
