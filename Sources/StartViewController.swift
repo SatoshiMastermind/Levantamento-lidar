@@ -7,7 +7,7 @@ final class StartViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Levantamento LiDAR"
+        title = "Levantamento LiDAR 1.1"
         view.backgroundColor = .systemBackground
 
         let info = UILabel()
@@ -46,20 +46,35 @@ final class StartViewController: UIViewController {
         footer.textColor = .tertiaryLabel
         footer.text = "Os levantamentos ficam na app Ficheiros › No meu iPhone › Levantamento LiDAR."
 
-        let stack = UIStackView(arrangedSubviews: [info, button, hdButton, footer])
+        // Botões primeiro (sempre visíveis), instruções por baixo, tudo dentro de um scroll.
+        let stack = UIStackView(arrangedSubviews: [button, hdButton, footer, info])
         stack.axis = .vertical
         stack.spacing = 16
+        stack.setCustomSpacing(24, after: footer)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.alwaysBounceVertical = true
+        view.addSubview(scroll)
+        scroll.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 24)
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            stack.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -20)
         ])
 
         if !ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             hdButton.isEnabled = false
+            footer.text = "Nuvem de pontos HD indisponível: este dispositivo não fornece profundidade LiDAR."
+            footer.textColor = .systemOrange
         }
         if !RoomCaptureSession.isSupported {
             button.isEnabled = false
