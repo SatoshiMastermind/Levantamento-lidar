@@ -217,7 +217,7 @@ final class PlanEditorViewController: UITableViewController, UITextFieldDelegate
     }
 
     @objc private func doorChanged(_ seg: UISegmentedControl) {
-        let i = seg.tag
+        let i = seg.tag - 10000
         let kind = built.plan.portas[i].subtipo ?? "simples"
         let v = Self.variants(for: kind)[seg.selectedSegmentIndex]
         built.plan.portas[i].dobradica = v.0
@@ -351,75 +351,6 @@ final class PlanEditorViewController: UITableViewController, UITextFieldDelegate
             row.translatesAutoresizingMaskIntoConstraints = false
             cv.addSubview(row)
             label.widthAnchor.constraint(equalToConstant: 56).isActive = true
-            seg.heightAnchor.constraint(equalToConstant: 60).isActive = true
-            NSLayoutConstraint.activate([
-                row.topAnchor.constraint(equalTo: cv.topAnchor, constant: 8),
-                row.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -8),
-                row.leadingAnchor.constraint(equalTo: cv.layoutMarginsGuide.leadingAnchor),
-                row.trailingAnchor.constraint(equalTo: cv.layoutMarginsGuide.trailingAnchor)
-            ])
-
-        case .measures: return "Medidas mestras (laser)"
-        case .finish: return nil
-        }
-    }
-
-    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        switch Section(rawValue: section)! {
-        case .doors: return built.plan.portas.isEmpty ? nil : "Escolha o tipo (1 folha, 2 folhas, correr ou sacada) e depois o desenho igual à porta real. Na de correr, a seta indica para onde desliza. Toque na planta para a ampliar."
-        case .measures: return "Meça pelo menos 2 paredes por divisão, uma em cada sentido, parede a parede a meia altura. Com o Bosch ligado, cada disparo preenche o campo ativo e passa ao seguinte."
-        default: return nil
-        }
-    }
-
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        switch Section(rawValue: section)! {
-        case .plan: return 1
-        case .doors: return built.plan.portas.count
-        case .measures: return built.plan.paredes.count + 1
-        case .finish: return 1
-        }
-    }
-
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        cell.selectionStyle = .none
-        let cv = cell.contentView
-        switch Section(rawValue: indexPath.section)! {
-
-        case .plan:
-            planImageView.translatesAutoresizingMaskIntoConstraints = false
-            cv.addSubview(planImageView)
-            NSLayoutConstraint.activate([
-                planImageView.topAnchor.constraint(equalTo: cv.topAnchor, constant: 8),
-                planImageView.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -8),
-                planImageView.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 8),
-                planImageView.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -8),
-                planImageView.heightAnchor.constraint(equalTo: planImageView.widthAnchor, multiplier: 0.9)
-            ])
-
-        case .doors:
-            let i = indexPath.row
-            let p = built.plan.portas[i]
-            let label = UILabel()
-            label.text = "\(p.id)\n\(String(format: "%.2f", p.largura).replacingOccurrences(of: ".", with: ",")) m"
-            label.numberOfLines = 2
-            label.font = .preferredFont(forTextStyle: .subheadline)
-            let seg = UISegmentedControl()
-            let current = Self.variants.firstIndex(where: { $0.0 == (p.dobradica ?? "a") && $0.1 == (p.lado ?? 1) }) ?? 0
-            for (k, v) in Self.variants.enumerated() {
-                seg.insertSegment(with: variantImage(door: p, hinge: v.0, side: v.1, selected: k == current)
-                                    .withRenderingMode(.alwaysOriginal), at: k, animated: false)
-            }
-            seg.selectedSegmentIndex = current
-            seg.tag = i
-            seg.addTarget(self, action: #selector(doorChanged(_:)), for: .valueChanged)
-            let row = UIStackView(arrangedSubviews: [label, seg])
-            row.spacing = 12
-            row.alignment = .center
-            row.translatesAutoresizingMaskIntoConstraints = false
-            cv.addSubview(row)
-            label.widthAnchor.constraint(equalToConstant: 64).isActive = true
             seg.heightAnchor.constraint(equalToConstant: 60).isActive = true
             NSLayoutConstraint.activate([
                 row.topAnchor.constraint(equalTo: cv.topAnchor, constant: 8),
