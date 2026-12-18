@@ -14,6 +14,8 @@ final class BoschLaser: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
 
     static let glmService = CBUUID(string: "02A6C0D0-0451-4000-B000-FB3210111989")
     static let glmChar = CBUUID(string: "02A6C0D1-0451-4000-B000-FB3210111989")
+    /// Protocolo "antigo" (GLM 50 C, PLR 30/40/50 C): serviço 5301, característica 4301 [write, indicate].
+    static let oldService = CBUUID(string: "00005301-0000-0041-5253-534F46540000")
     static let autoSync: [UInt8] = [0xC0, 0x55, 0x02, 0x01, 0x00, 0x1A]
 
     enum State: String { case off = "Bluetooth desligado", idle = "Desligado", scanning = "À procura do medidor…",
@@ -80,7 +82,8 @@ final class BoschLaser: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         let name = peripheral.name ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? ""
         let services = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
         let upper = name.uppercased()
-        let looksBosch = upper.contains("PLR") || upper.contains("GLM") || upper.contains("BOSCH") || services.contains(Self.glmService)
+        let looksBosch = upper.contains("PLR") || upper.contains("GLM") || upper.contains("BOSCH")
+            || services.contains(Self.glmService) || services.contains(Self.oldService)
         guard looksBosch, self.peripheral == nil else { return }
         addLog("Encontrado: \(name) RSSI \(RSSI) serviços \(services.map { $0.uuidString })")
         deviceName = name
@@ -129,7 +132,9 @@ final class BoschLaser: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             if c.properties.contains(.notify) || c.properties.contains(.indicate) {
                 peripheral.setNotifyValue(true, for: c)
             }
-            if c.uuid == Self.glmChar {
+            let boschService = service.uuid == Self.glmService || service.uuid == Self.oldService
+            let writable = c.properties.contains(.write) || c.properties.contains(.writeWithoutResponse)
+            if c.uuid == Self.glmChar || (boschService && writable) {
                 let type: CBCharacteristicWriteType = c.properties.contains(.write) ? .withResponse : .withoutResponse
                 peripheral.writeValue(Data(Self.autoSync), for: c, type: type)
                 addLog("  → enviado auto-sync \(Self.hex(Data(Self.autoSync)))")
@@ -165,12 +170,15 @@ final class BoschLaser: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         return Float(bitPattern: bits)
     }
 
-    /// Protocolo GLM: C0 55 10 … distância (float32 LE) no byte 7.
+    /// Protocolo Bosch: frame "C0 55 10 …" (em qualquer posição do pacote), distância em float32 LE 7 bytes depois.
     static func decode(_ d: Data) -> Double? {
         let b = [UInt8](d)
-        guard b.count >= 11, b[0] == 0xC0, b[1] == 0x55, b[2] == 0x10 else { return nil }
-        guard let f = float32LE(b, 7), f.isFinite, f > 0.03, f < 100 else { return nil }
-        return Double(f)
+        guard b.count >= 11 else { return nil }
+        for i in 0...(b.count - 11) where b[i] == 0xC0 && b[i + 1] == 0x55 && b[i + 2] == 0x10 {
+            if let f = float32LE(b, i + 7), f.isFinite, f > 0.03, f < 100 { return Double(f) }
+            return nil
+        }
+        return nil
     }
 
     /// Para diagnóstico: valores float32 plausíveis (0,03–100 m) em qualquer posição.
