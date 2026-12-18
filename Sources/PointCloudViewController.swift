@@ -209,12 +209,8 @@ final class PointCloudViewController: UIViewController {
 
     private static func legendText() -> NSAttributedString {
         let s = NSMutableAttributedString(string: "  ")
-        var seen = Set<String>()
-        for (_, color, name) in MeshOverlay.palette where !seen.contains(name) && name != "Assento" {
-            seen.insert(name)
-            s.append(NSAttributedString(string: "■ ", attributes: [.foregroundColor: color]))
-            s.append(NSAttributedString(string: "\(name)   ", attributes: [.foregroundColor: UIColor.white]))
-        }
+        s.append(NSAttributedString(string: "▦ ", attributes: [.foregroundColor: UIColor(red: 0.45, green: 0.95, blue: 1.0, alpha: 1)]))
+        s.append(NSAttributedString(string: "zona captada — cubra todas as paredes, chão e teto  ", attributes: [.foregroundColor: UIColor.white]))
         return s
     }
 
