@@ -225,9 +225,21 @@ final class AnchoredCloud {
 
     /// Reposiciona cada keyframe com a transformação final da sua âncora e funde tudo numa grelha global.
     /// Grava o PLY e devolve o relatório de deriva corrigida.
-    func finalize(anchors: [ARAnchor], writePLYTo url: URL) throws -> DriftReport {
+    func finalize(anchors: [ARAnchor], writePLYTo url: URL, keyframesTo kfFolder: URL? = nil) throws -> DriftReport {
         var finalT: [UUID: simd_float4x4] = [:]
         for a in anchors { finalT[a.identifier] = a.transform }
+
+        // Pontos de cada âncora em separado (coordenadas locais + poses), para correção de deriva fora do iPhone.
+        var kfHandle: FileHandle? = nil
+        var kfIndex: [[String: Any]] = []
+        var kfOffset = 0
+        if let kfFolder {
+            let bin = kfFolder.appendingPathComponent("ancoras.bin")
+            FileManager.default.createFile(atPath: bin.path, contents: nil)
+            kfHandle = try? FileHandle(forWritingTo: bin)
+        }
+        defer { try? kfHandle?.close() }
+        func cols(_ t: simd_float4x4) -> [[Float]] { [t.columns.0, t.columns.1, t.columns.2, t.columns.3].map { [$0.x, $0.y, $0.z, $0.w] } }
 
         var global: [Int64: Voxel] = [:]
         var corrections: [Double] = []
@@ -236,6 +248,26 @@ final class AnchoredCloud {
             let T1: simd_float4x4
             if let t = finalT[kf.id] { T1 = t; found += 1 } else { T1 = kf.initial }
             corrections.append(Double(simd_length(Self.position(T1) - Self.position(kf.initial))) * 100)
+            if let h = kfHandle {
+                var buf = Data()
+                buf.reserveCapacity(kf.voxels.count * 19)
+                for (_, v) in kf.voxels {
+                    let n = Float(v.n)
+                    var x = v.sx / n, y = v.sy / n, z = v.sz / n
+                    withUnsafeBytes(of: &x) { buf.append(contentsOf: $0) }
+                    withUnsafeBytes(of: &y) { buf.append(contentsOf: $0) }
+                    withUnsafeBytes(of: &z) { buf.append(contentsOf: $0) }
+                    buf.append(UInt8(max(0, min(255, (v.r / n).rounded()))))
+                    buf.append(UInt8(max(0, min(255, (v.g / n).rounded()))))
+                    buf.append(UInt8(max(0, min(255, (v.b / n).rounded()))))
+                    var cnt = v.n.littleEndian
+                    withUnsafeBytes(of: &cnt) { buf.append(contentsOf: $0) }
+                }
+                h.write(buf)
+                kfIndex.append(["id": kf.id.uuidString, "inicial": cols(kf.initial), "final": cols(T1),
+                                "offset": kfOffset, "pontos": kf.voxels.count])
+                kfOffset += kf.voxels.count
+            }
             for (_, v) in kf.voxels {
                 let n = Float(v.n)
                 let w4 = T1 * SIMD4<Float>(v.sx / n, v.sy / n, v.sz / n, 1)
@@ -248,6 +280,13 @@ final class AnchoredCloud {
                 global[k] = g
             }
             kf.voxels.removeAll(keepingCapacity: false)   // liberta memória à medida que funde
+        }
+        if let kfFolder {
+            let meta: [String: Any] = ["formato": "registo de 19 bytes: x,y,z float32 LE (locais da ancora), r,g,b uint8, leituras uint32 LE",
+                                       "voxel_local_m": localVoxel, "ancoras": kfIndex]
+            if let data = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted]) {
+                try? data.write(to: kfFolder.appendingPathComponent("ancoras.json"))
+            }
         }
         try Self.writePLY(global, voxelSize: outputVoxel, to: url)
         stats.points = global.count

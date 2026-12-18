@@ -26,7 +26,8 @@ enum PlanDrawing {
         LayerDef(name: "MOBILIARIO", aci: 8, uiColor: .gray),
         LayerDef(name: "COTAS", aci: 1, uiColor: .systemRed),
         LayerDef(name: "IDS", aci: 6, uiColor: .systemPurple),
-        LayerDef(name: "TEXTO", aci: 2, uiColor: .darkGray)
+        LayerDef(name: "TEXTO", aci: 2, uiColor: .darkGray),
+        LayerDef(name: "DESTAQUE", aci: 1, uiColor: .systemRed)
     ]
 
     static func primitives(for plan: PlanModel) -> [Primitive] {

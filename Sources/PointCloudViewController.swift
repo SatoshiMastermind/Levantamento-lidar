@@ -235,7 +235,7 @@ final class PointCloudViewController: UIViewController {
             var report: AnchoredCloud.DriftReport?
 
             let ply = folder.appendingPathComponent("nuvem_lidar.ply")
-            do { report = try cloud.finalize(anchors: anchors, writePLYTo: ply); files.append(ply) }
+            do { report = try cloud.finalize(anchors: anchors, writePLYTo: ply, keyframesTo: folder); files.append(ply) }
             catch { notes.append("PLY: \(error.localizedDescription)") }
 
             if let report {

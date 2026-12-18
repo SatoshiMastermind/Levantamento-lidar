@@ -132,7 +132,7 @@ enum SurveyExporter {
         if let cloud, cloud.stats.frames > 0 {
             let ply = folder.appendingPathComponent("nuvem_lidar.ply")
             do {
-                let report = try cloud.finalize(anchors: anchors, writePLYTo: ply)
+                let report = try cloud.finalize(anchors: anchors, writePLYTo: ply, keyframesTo: folder)
                 files.append(ply)
                 driftText = "\(report.correcaoMediaCm) / \(report.correcaoMaximaCm) cm"
                 let url = folder.appendingPathComponent("deriva.json")

@@ -55,6 +55,8 @@ final class PlanEditorViewController: UITableViewController, UITextFieldDelegate
         planImageView.backgroundColor = .white
         planImageView.layer.cornerRadius = 8
         planImageView.clipsToBounds = true
+        planImageView.isUserInteractionEnabled = true
+        planImageView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openZoom)))
         redrawPlan()
     }
 
@@ -69,8 +71,30 @@ final class PlanEditorViewController: UITableViewController, UITextFieldDelegate
 
     // MARK: - Planta
 
+    private var highlighted: Int?
+
+    /// Primitivas para o ecrã do iPhone: identificadores maiores e parede ativa a vermelho.
+    private func screenPrimitives(highlight: Int?) -> [Primitive] {
+        var prims: [Primitive] = PlanDrawing.primitives(for: built.plan).map { p in
+            if case .text(let layer, let at, let h, let ang, let value) = p, layer == "IDS" || layer == "COTAS" {
+                return .text(layer: layer, at: at, height: h * 2.2, angleDeg: ang, value: value)
+            }
+            return p
+        }
+        if let i = highlight, i < built.plan.paredes.count {
+            let w = built.plan.paredes[i]
+            let a = SIMD2(w.a[0], w.a[1]), b = SIMD2(w.b[0], w.b[1])
+            for k in -2...2 {
+                let d = simd_normalize(b - a), n = SIMD2(-d.y, d.x) * (Double(k) * 0.015)
+                prims.append(.line(layer: "DESTAQUE", a: a + n, b: b + n))
+            }
+            prims.append(.text(layer: "DESTAQUE", at: (a + b) / 2 + SIMD2(0, 0.25), height: 0.35, angleDeg: 0, value: w.id))
+        }
+        return prims
+    }
+
     private func redrawPlan() {
-        let prims = PlanDrawing.primitives(for: built.plan)
+        let prims = screenPrimitives(highlight: highlighted)
         let (lo, hi) = PlanDrawing.bounds(prims)
         let size = CGSize(width: 1000, height: 900)
         let margin = 40.0, header = 50.0
@@ -83,6 +107,41 @@ final class PlanEditorViewController: UITableViewController, UITextFieldDelegate
             PDFPlanWriter.drawPage(ctx.cgContext, prims: prims, frame: frame, title: "Pré-visualização", margin: margin)
         }
         planImageView.image = img
+    }
+
+    @objc private func openZoom() {
+        guard let img = planImageView.image else { return }
+        let z = PlanZoomViewController(image: img)
+        z.modalPresentationStyle = .fullScreen
+        present(z, animated: true)
+    }
+
+    /// Miniatura da planta com uma parede a vermelho (para saber qual medir sem ler identificadores).
+    private var thumbCache: [Int: UIImage] = [:]
+    private func wallThumb(_ i: Int) -> UIImage {
+        if let t = thumbCache[i] { return t }
+        let size = CGSize(width: 64, height: 64)
+        var lo = SIMD2<Double>(repeating: .greatestFiniteMagnitude), hi = -lo
+        for w in built.plan.paredes { for p in [w.a, w.b] { let v = SIMD2(p[0], p[1]); lo = pointwiseMin(lo, v); hi = pointwiseMax(hi, v) } }
+        let span = max(hi.x - lo.x, hi.y - lo.y, 0.5)
+        let sc = (Double(size.width) - 8) / span
+        func pt(_ p: [Double]) -> CGPoint {
+            CGPoint(x: 4 + (p[0] - lo.x) * sc, y: Double(size.height) - 4 - (p[1] - lo.y) * sc)
+        }
+        let img = UIGraphicsImageRenderer(size: size).image { ctx in
+            let cg = ctx.cgContext
+            UIColor.secondarySystemBackground.setFill(); ctx.fill(CGRect(origin: .zero, size: size))
+            cg.setLineCap(.round)
+            for (k, w) in built.plan.paredes.enumerated() where k != i {
+                cg.setStrokeColor(UIColor.tertiaryLabel.cgColor); cg.setLineWidth(1.5)
+                cg.move(to: pt(w.a)); cg.addLine(to: pt(w.b)); cg.strokePath()
+            }
+            let w = built.plan.paredes[i]
+            cg.setStrokeColor(UIColor.systemRed.cgColor); cg.setLineWidth(5)
+            cg.move(to: pt(w.a)); cg.addLine(to: pt(w.b)); cg.strokePath()
+        }
+        thumbCache[i] = img
+        return img
     }
 
     // MARK: - Portas (4 variantes)
@@ -172,7 +231,11 @@ final class PlanEditorViewController: UITableViewController, UITextFieldDelegate
         }
     }
 
-    func textFieldDidBeginEditing(_ textField: UITextField) { activeField = textField.tag }
+    func textFieldDidBeginEditing(_ textField: UITextField) {
+        activeField = textField.tag
+        highlighted = textField.tag
+        redrawPlan()
+    }
 
     // MARK: - Tabela
 
@@ -189,7 +252,7 @@ final class PlanEditorViewController: UITableViewController, UITextFieldDelegate
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch Section(rawValue: section)! {
-        case .doors: return built.plan.portas.isEmpty ? nil : "Escolha o desenho igual à porta real, olhando para a planta acima."
+        case .doors: return built.plan.portas.isEmpty ? nil : "Escolha o desenho igual à porta real, olhando para a planta acima (toque na planta para a ampliar)."
         case .measures: return "Meça pelo menos 2 paredes por divisão, uma em cada sentido, parede a parede a meia altura. Com o Bosch ligado, cada disparo preenche o campo ativo e passa ao seguinte."
         default: return nil
         }
@@ -291,12 +354,17 @@ final class PlanEditorViewController: UITableViewController, UITextFieldDelegate
             let right = UIStackView(arrangedSubviews: [f, diff])
             right.axis = .vertical
             right.spacing = 2
-            let row = UIStackView(arrangedSubviews: [name, right])
+            let thumb = UIImageView(image: wallThumb(i))
+            thumb.layer.cornerRadius = 6
+            thumb.clipsToBounds = true
+            thumb.widthAnchor.constraint(equalToConstant: 64).isActive = true
+            thumb.heightAnchor.constraint(equalToConstant: 64).isActive = true
+            let row = UIStackView(arrangedSubviews: [thumb, name, right])
             row.spacing = 12
             row.alignment = .center
             row.translatesAutoresizingMaskIntoConstraints = false
             cv.addSubview(row)
-            f.widthAnchor.constraint(equalToConstant: 130).isActive = true
+            f.widthAnchor.constraint(equalToConstant: 110).isActive = true
             NSLayoutConstraint.activate([
                 row.topAnchor.constraint(equalTo: cv.topAnchor, constant: 8),
                 row.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -8),
