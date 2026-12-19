@@ -185,6 +185,18 @@ final class PointCloudViewController: UIViewController {
                 if let self, self.widthButton.tag == n, self.vaoArmado == nil { self.widthButton.isHidden = true }
             }
         }
+        let twoJambs: (String, String, String) -> Void = { [weak self] cat, tipo, que in
+            self?.pick("1/2 — Um lado do \(que)", "Aponte a mira a uma das ombreiras (a meia altura do vão) e toque em Marcar.", ["Marcar"]) { _ in
+                guard let self else { return }
+                jambs.0 = self.currentDepthPoint()
+                if let p = jambs.0 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemGreen) }
+                self.pick("2/2 — O outro lado", "Aponte à outra ombreira do mesmo vão e toque em Marcar.", ["Marcar"]) { _ in
+                    jambs.1 = self.currentDepthPoint()
+                    if let p = jambs.1 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemRed) }
+                    save(cat, tipo, nil, nil)
+                }
+            }
+        }
         let doorSwing: (String, String) -> Void = { [weak self] cat, tipo in
             self?.pick("1/2 — Ombreira das DOBRADIÇAS", "Aponte a mira à ombreira onde estão as dobradiças (a meia altura) e toque em Marcar.", ["Marcar"]) { _ in
                 guard let self else { return }
@@ -206,18 +218,27 @@ final class PointCloudViewController: UIViewController {
                     switch tipo {
                     case "1 folha", "Sacada": doorSwing("porta", tipo)
                     case "2 folhas":
-                        self?.pick("As folhas abrem…", nil, ["Para mim", "Para longe de mim"]) { ab in
-                            save("porta", tipo, nil, ab == "Para mim" ? "para_mim" : "para_longe")
+                        self?.pick("1/2 — Um lado do vão", "Aponte a mira a uma das ombreiras e toque em Marcar.", ["Marcar"]) { _ in
+                            guard let self else { return }
+                            jambs.0 = self.currentDepthPoint()
+                            if let p = jambs.0 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemGreen) }
+                            self.pick("2/2 — O outro lado", "Aponte à outra ombreira e toque em Marcar.", ["Marcar"]) { _ in
+                                jambs.1 = self.currentDepthPoint()
+                                if let p = jambs.1 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemRed) }
+                                self.pick("As folhas abrem…", nil, ["Para o meu lado", "Para o lado oposto"]) { ab in
+                                    save("porta", tipo, nil, ab == "Para o meu lado" ? "para_mim" : "para_longe")
+                                }
+                            }
                         }
-                    default: save("porta", tipo, nil, nil)
+                    default: twoJambs("porta", tipo, "vão")
                     }
                 }
             case "Janela":
                 self?.pick("Tipo de janela", nil, ["Correr", "Batente 1 folha", "Batente 2 folhas", "Basculante", "Fixa"]) { tipo in
-                    if tipo == "Batente 1 folha" { doorSwing("janela", tipo) } else { save("janela", tipo, nil, nil) }
+                    if tipo == "Batente 1 folha" { doorSwing("janela", tipo) } else { twoJambs("janela", tipo, "vão da janela") }
                 }
             case "Roupeiro embutido":
-                self?.pick("Portas do roupeiro", nil, ["Correr", "De abrir"]) { tipo in save("roupeiro", tipo, nil, nil) }
+                self?.pick("Portas do roupeiro", nil, ["Correr", "De abrir"]) { tipo in twoJambs("roupeiro", tipo, "roupeiro") }
             default:
                 self?.pick("Elemento", nil, ["Lareira", "Escada (sobe para onde aponto)", "Pilar", "Nicho / courette"]) { tipo in save("outro", tipo, nil, nil) }
             }
@@ -580,7 +601,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v2.2, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v2.3, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
