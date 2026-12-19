@@ -361,7 +361,7 @@ final class PointCloudViewController: UIViewController {
             if (try? cloud.writePhotoIndex(to: poses)) != nil { files.append(poses) }
 
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v1.5, nuvem ancorada, profundidade 0,5-3,5 m)
+            Levantamento em nuvem - LiDAR iPhone (v1.8, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie)
             Medidas Bosch registadas: \(handler.marks.map { "\($0.id)=\($0.metros)" }.joined(separator: ", "))
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
             Leituras de profundidade integradas: \(cloud.stats.frames)

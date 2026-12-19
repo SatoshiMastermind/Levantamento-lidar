@@ -40,6 +40,9 @@ final class AnchoredCloud {
     let pixelStride: Int
     let minDepth: Float = 0.5      // muito perto o LiDAR puxa as paredes para a frente
     let maxDepth: Float = 3.5      // muito longe perde precisão
+    /// Calibração: o LiDAR do iPhone coloca cada superfície ~1,7 cm à frente (validado com o Bosch:
+    /// comprimentos, larguras e pé-direito saíam 2,5–4 cm curtos). Somado a cada leitura de profundidade.
+    let depthBias: Float = 0.017
     let keyframeDistance: Float = 0.5
     let keyframeAngle: Float = 20
 
@@ -156,9 +159,10 @@ final class AnchoredCloud {
                 let d = dRowPtr[u]
                 if cRowPtr[u] >= 2 && d >= minDepth && d <= maxDepth {
                     good += 1
-                    let xc = (Float(u) - cx) * d / fx
-                    let yc = -(Float(v) - cy) * d / fy
-                    let l4 = camToLocal * SIMD4<Float>(xc, yc, -d, 1)
+                    let dc = d + depthBias
+                    let xc = (Float(u) - cx) * dc / fx
+                    let yc = -(Float(v) - cy) * dc / fy
+                    let l4 = camToLocal * SIMD4<Float>(xc, yc, -dc, 1)
                     let p = SIMD3<Float>(l4.x, l4.y, l4.z)
 
                     let px = min(Int(Float(u) * imgScaleX), iw - 1)
