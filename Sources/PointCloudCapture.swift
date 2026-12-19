@@ -323,6 +323,7 @@ final class AnchoredCloud {
             }
         }
         try Self.writePLY(global, voxelSize: outputVoxel, to: url)
+        try? Self.writeLAS(global, to: url.deletingLastPathComponent().appendingPathComponent("nuvem_CAD.las"))
         stats.points = global.count
         let mean = corrections.isEmpty ? 0 : corrections.reduce(0, +) / Double(corrections.count)
         return DriftReport(keyframes: keyframes.count, correcaoMediaCm: (mean * 10).rounded() / 10,
@@ -354,6 +355,102 @@ final class AnchoredCloud {
             buf.append(clamp(v.r / n)); buf.append(clamp(v.g / n)); buf.append(clamp(v.b / n))
             var cnt = v.n.littleEndian
             withUnsafeBytes(of: &cnt) { buf.append(contentsOf: $0) }
+            if buf.count > (1 << 20) { handle.write(buf); buf.removeAll(keepingCapacity: true) }
+        }
+        if !buf.isEmpty { handle.write(buf) }
+    }
+
+    /// Nuvem para CAD (ZWCAD/AutoCAD): LAS 1.2 formato 2 (XYZ + RGB), metros, Z para cima,
+    /// chão em Z = 0 e paredes dominantes alinhadas com os eixos X/Y (planta não espelhada).
+    static func writeLAS(_ voxels: [Int64: Voxel], to url: URL) throws {
+        var pts: [SIMD3<Float>] = []
+        var cols: [SIMD3<UInt16>] = []
+        pts.reserveCapacity(voxels.count); cols.reserveCapacity(voxels.count)
+        for (_, v) in voxels {
+            let n = Float(v.n)
+            pts.append(SIMD3<Float>(v.sx / n, v.sy / n, v.sz / n))
+            let r = UInt16(max(0, min(255, (v.r / n).rounded()))) &* 257
+            let g = UInt16(max(0, min(255, (v.g / n).rounded()))) &* 257
+            let b = UInt16(max(0, min(255, (v.b / n).rounded()))) &* 257
+            cols.append(SIMD3<UInt16>(r, g, b))
+        }
+        guard !pts.isEmpty else { return }
+        // chão: moda das alturas na metade inferior (bins de 1 cm)
+        var ymin = Float.greatestFiniteMagnitude, ymax = -Float.greatestFiniteMagnitude
+        for p in pts { ymin = min(ymin, p.y); ymax = max(ymax, p.y) }
+        let nb = max(1, Int((ymax - ymin) / 0.01) + 1)
+        var hist = [Int](repeating: 0, count: nb)
+        for p in pts { hist[min(nb - 1, Int((p.y - ymin) / 0.01))] += 1 }
+        var best = 0
+        for i in 0..<(nb / 2 + 1) where hist[i] > hist[best] { best = i }
+        let floor = ymin + Float(best) * 0.01
+        // orientação: ângulo que torna as paredes (1,3–2,2 m) mais nítidas em planta
+        var wall: [SIMD2<Float>] = []
+        let step = max(1, pts.count / 400_000)
+        var i = 0
+        while i < pts.count {
+            let p = pts[i]; let h = p.y - floor
+            if h > 1.3 && h < 2.2 { wall.append(SIMD2<Float>(p.x, p.z)) }
+            i += step
+        }
+        if wall.count > 60_000 {
+            let k = wall.count / 60_000
+            wall = stride(from: 0, to: wall.count, by: k).map { wall[$0] }
+        }
+        var bestAng: Float = 0
+        var bestScore: Double = -1
+        let bins = 6000
+        var bu = [Int32](repeating: 0, count: bins), bv = [Int32](repeating: 0, count: bins)
+        var a: Float = 0
+        while a < 90 {
+            let t = a * .pi / 180, c = cos(t), sn = sin(t)
+            for j in 0..<bins { bu[j] = 0; bv[j] = 0 }
+            for w in wall {
+                let u = w.x * c + w.y * sn, v = -w.x * sn + w.y * c
+                let iu = Int(u / 0.02) + bins / 2, iv = Int(v / 0.02) + bins / 2
+                if iu >= 0 && iu < bins { bu[iu] += 1 }
+                if iv >= 0 && iv < bins { bv[iv] += 1 }
+            }
+            var sc: Double = 0
+            for j in 0..<bins { sc += Double(bu[j]) * Double(bu[j]) + Double(bv[j]) * Double(bv[j]) }
+            if sc > bestScore { bestScore = sc; bestAng = a }
+            a += 0.25
+        }
+        let t = bestAng * .pi / 180, c = cos(t), sn = sin(t)
+        var out = [SIMD3<Double>](); out.reserveCapacity(pts.count)
+        var mn = SIMD3<Double>(repeating: .greatestFiniteMagnitude), mx = SIMD3<Double>(repeating: -.greatestFiniteMagnitude)
+        for p in pts {
+            let u = Double(p.x * c + p.z * sn), v = Double(-p.x * sn + p.z * c)
+            let q = SIMD3<Double>(u, -v, Double(p.y - floor))
+            out.append(q); mn = simd_min(mn, q); mx = simd_max(mx, q)
+        }
+        let offX = (mn.x * 1000).rounded(.down) / 1000, offY = (mn.y * 1000).rounded(.down) / 1000
+        mx.x -= offX; mx.y -= offY; mn.x -= offX; mn.y -= offY
+        var hd = Data()
+        func u8(_ x: UInt8) { hd.append(x) }
+        func u16(_ x: UInt16) { var y = x.littleEndian; withUnsafeBytes(of: &y) { hd.append(contentsOf: $0) } }
+        func u32(_ x: UInt32) { var y = x.littleEndian; withUnsafeBytes(of: &y) { hd.append(contentsOf: $0) } }
+        func f64(_ x: Double) { var y = x; withUnsafeBytes(of: &y) { hd.append(contentsOf: $0) } }
+        func txt(_ s: String, _ n: Int) { var b = Array(s.utf8.prefix(n)); while b.count < n { b.append(0) }; hd.append(contentsOf: b) }
+        hd.append(contentsOf: Array("LASF".utf8)); u16(0); u16(0); hd.append(Data(count: 16)); u8(1); u8(2)
+        txt("iPhone LiDAR", 32); txt("Levantamento LiDAR", 32)
+        let cal = Calendar(identifier: .gregorian); let now = Date()
+        u16(UInt16(cal.ordinality(of: .day, in: .year, for: now) ?? 1)); u16(UInt16(cal.component(.year, from: now)))
+        u16(227); u32(227); u32(0); u8(2); u16(26); u32(UInt32(out.count))
+        u32(UInt32(out.count)); u32(0); u32(0); u32(0); u32(0)
+        f64(0.001); f64(0.001); f64(0.001); f64(0); f64(0); f64(0)
+        f64(mx.x); f64(mn.x); f64(mx.y); f64(mn.y); f64(mx.z); f64(mn.z)
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        handle.write(hd)
+        var buf = Data(); buf.reserveCapacity(1 << 20)
+        func p32(_ x: Int32) { var y = x.littleEndian; withUnsafeBytes(of: &y) { buf.append(contentsOf: $0) } }
+        func p16(_ x: UInt16) { var y = x.littleEndian; withUnsafeBytes(of: &y) { buf.append(contentsOf: $0) } }
+        for (k, q) in out.enumerated() {
+            p32(Int32(((q.x - offX) * 1000).rounded())); p32(Int32(((q.y - offY) * 1000).rounded())); p32(Int32((q.z * 1000).rounded()))
+            p16(0); buf.append(9); buf.append(1); buf.append(0); buf.append(0); p16(0)
+            let cl = cols[k]; p16(cl.x); p16(cl.y); p16(cl.z)
             if buf.count > (1 << 20) { handle.write(buf); buf.removeAll(keepingCapacity: true) }
         }
         if !buf.isEmpty { handle.write(buf) }

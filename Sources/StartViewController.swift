@@ -7,7 +7,7 @@ final class StartViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Levantamento LiDAR 2.3"
+        title = "Levantamento LiDAR 2.4"
         view.backgroundColor = .systemBackground
 
         let info = UILabel()

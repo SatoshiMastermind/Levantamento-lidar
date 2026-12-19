@@ -564,6 +564,8 @@ final class PointCloudViewController: UIViewController {
             do { report = try cloud.finalize(anchors: anchors, writePLYTo: ply, keyframesTo: folder); files.append(ply) }
             catch { notes.append("PLY: \(error.localizedDescription)") }
 
+            let las = folder.appendingPathComponent("nuvem_CAD.las")
+            if FileManager.default.fileExists(atPath: las.path) { files.append(las) }
             if let report {
                 let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
                 let url = folder.appendingPathComponent("deriva.json")
@@ -601,7 +603,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v2.3, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v2.4, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
@@ -613,6 +615,7 @@ final class PointCloudViewController: UIViewController {
             Fotografias de referencia: \(cloud.stats.photos)
             Malha LiDAR: \(meshes.count) blocos
             Coordenadas em metros, eixo Y vertical (gravidade).
+            nuvem_CAD.las: para ZWCAD/AutoCAD (Inserir > Nuvem de pontos). Metros, Z para cima, chao em Z=0, paredes alinhadas com X/Y.
             \(notes.joined(separator: "\n"))
             """
             let infoURL = folder.appendingPathComponent("info.txt")
