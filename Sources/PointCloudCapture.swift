@@ -422,6 +422,9 @@ struct VaoMark: Codable {
     var anchorId: String?
     var timestamp: TimeInterval
     var larguraBosch: Double?
+    var dobradicaPonto: [Float]? = nil     // ombreira do lado das dobradiças (mundo, m)
+    var ombreiraPonto: [Float]? = nil      // ombreira do lado do puxador (mundo, m)
+    var larguraLiDAR: Double? = nil        // distância entre as duas ombreiras
 }
 
 /// Delegate da sessão AR do modo HD (fila própria, fora da thread principal).

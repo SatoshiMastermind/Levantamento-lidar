@@ -157,12 +157,19 @@ final class PointCloudViewController: UIViewController {
         let ts = frame.timestamp
         let ponto: [Float]? = p.map { [$0.x, $0.y, $0.z] }
 
+        var jambs: ([Float]?, [Float]?) = (nil, nil)
         let save: (String, String, String?, String?) -> Void = { [weak self] cat, tipo, dob, abre in
             guard let self, let handler = self.handler else { return }
             self.vaoCount += 1
             let id = "V\(self.vaoCount)"
-            let v = VaoMark(id: id, categoria: cat, tipo: tipo, dobradica: dob, abre: abre, ponto: ponto,
+            var v = VaoMark(id: id, categoria: cat, tipo: tipo, dobradica: dob, abre: abre, ponto: ponto,
                             poseColunas: pose, foto: "vao_\(id).jpg", anchorId: nil, timestamp: ts, larguraBosch: nil)
+            v.dobradicaPonto = jambs.0
+            v.ombreiraPonto = jambs.1
+            if let a = jambs.0, let b = jambs.1 {
+                let dx = a[0] - b[0], dz = a[2] - b[2]
+                v.larguraLiDAR = Double((dx * dx + dz * dz).squareRoot())
+            }
             self.queue.async { handler.addVao(v, image: image) }
             if let p { self.addMarker(SIMD3<Float>(p.x, p.y, p.z)) }
             self.haptic.notificationOccurred(.success)
@@ -179,9 +186,16 @@ final class PointCloudViewController: UIViewController {
             }
         }
         let doorSwing: (String, String) -> Void = { [weak self] cat, tipo in
-            self?.pick("Dobradiça", "Do lado de onde está agora, olhando para o vão", ["Esquerda", "Direita"]) { dob in
-                self?.pick("A folha abre…", nil, ["Para mim", "Para longe de mim"]) { ab in
-                    save(cat, tipo, dob.lowercased(), ab == "Para mim" ? "para_mim" : "para_longe")
+            self?.pick("1/2 — Ombreira das DOBRADIÇAS", "Aponte a mira à ombreira onde estão as dobradiças (a meia altura) e toque em Marcar.", ["Marcar"]) { _ in
+                guard let self else { return }
+                jambs.0 = self.currentDepthPoint()
+                if let p = jambs.0 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemGreen) }
+                self.pick("2/2 — Ombreira do PUXADOR", "Agora aponte à outra ombreira, do lado do puxador, e toque em Marcar.", ["Marcar"]) { _ in
+                    jambs.1 = self.currentDepthPoint()
+                    if let p = jambs.1 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemRed) }
+                    self.pick("A folha abre…", nil, ["Para o meu lado", "Para o lado oposto"]) { ab in
+                        save(cat, tipo, nil, ab == "Para o meu lado" ? "para_mim" : "para_longe")
+                    }
                 }
             }
         }
@@ -249,9 +263,14 @@ final class PointCloudViewController: UIViewController {
         return frame.camera.transform * pc
     }
 
-    private func addMarker(_ p: SIMD3<Float>) {
+    private func currentDepthPoint() -> [Float]? {
+        guard let f = arView.session.currentFrame, let p = Self.depthPoint(f) else { return nil }
+        return [p.x, p.y, p.z]
+    }
+
+    private func addMarker(_ p: SIMD3<Float>, color: UIColor = .systemOrange) {
         let anchor = AnchorEntity(world: p)
-        let ball = ModelEntity(mesh: .generateSphere(radius: 0.035), materials: [UnlitMaterial(color: .systemOrange)])
+        let ball = ModelEntity(mesh: .generateSphere(radius: 0.035), materials: [UnlitMaterial(color: color)])
         anchor.addChild(ball)
         arView.scene.addAnchor(anchor)
     }
@@ -561,7 +580,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v2.1, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v2.2, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
