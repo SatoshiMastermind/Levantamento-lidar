@@ -566,6 +566,20 @@ final class PointCloudViewController: UIViewController {
 
             let las = folder.appendingPathComponent("nuvem_CAD.las")
             if FileManager.default.fileExists(atPath: las.path) { files.append(las) }
+            if let cad = cloud.lastCAD, let tpl = Bundle.main.url(forResource: "visualizador", withExtension: "html") {
+                let html = folder.appendingPathComponent("nuvem_3D.html")
+                var bosch: [String] = []
+                for m in handler.marks { bosch.append("\(m.id) " + String(format: "%.3f", m.metros).replacingOccurrences(of: ".", with: ",")) }
+                let df = DateFormatter(); df.locale = Locale(identifier: "pt_PT"); df.dateFormat = "dd/MM/yyyy HH:mm"
+                let titulo = "Nuvem 3D — \(folder.lastPathComponent)"
+                let sub = "\(formatCount(cad.0.count)) pontos · \(df.string(from: Date())) · metros · mesmas coordenadas do nuvem_CAD.las"
+                do {
+                    try AnchoredCloud.writeViewer(cad.0, cad.1, template: tpl, titulo: titulo, subtitulo: sub,
+                                                  bosch: bosch.isEmpty ? "Sem medidas Bosch." : bosch.joined(separator: " · "), to: html)
+                    files.append(html)
+                } catch { notes.append("Visualizador: \(error.localizedDescription)") }
+                cloud.lastCAD = nil
+            }
             if let report {
                 let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
                 let url = folder.appendingPathComponent("deriva.json")
@@ -603,7 +617,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v2.4, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v2.5, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
@@ -615,6 +629,7 @@ final class PointCloudViewController: UIViewController {
             Fotografias de referencia: \(cloud.stats.photos)
             Malha LiDAR: \(meshes.count) blocos
             Coordenadas em metros, eixo Y vertical (gravidade).
+            nuvem_3D.html: visualizador 3D com medicao (abre no browser, sem internet).
             nuvem_CAD.las: para ZWCAD/AutoCAD (Inserir > Nuvem de pontos). Metros, Z para cima, chao em Z=0, paredes alinhadas com X/Y.
             \(notes.joined(separator: "\n"))
             """
@@ -640,9 +655,20 @@ final class PointCloudViewController: UIViewController {
         activity.popoverPresentationController?.sourceView = view
         activity.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 80, width: 1, height: 1)
         activity.completionWithItemsHandler = { [weak self] _, _, _, _ in
-            self?.showMessage("Captura guardada em Ficheiros › No meu iPhone › Levantamento LiDAR › \(result.folder.lastPathComponent).") {
-                self?.navigationController?.popViewController(animated: true)
+            guard let self else { return }
+            let html = result.folder.appendingPathComponent("nuvem_3D.html")
+            let a = UIAlertController(title: "Levantamento guardado",
+                                      message: "Ficheiros › No meu iPhone › Levantamento LiDAR › \(result.folder.lastPathComponent)",
+                                      preferredStyle: .alert)
+            if FileManager.default.fileExists(atPath: html.path) {
+                a.addAction(UIAlertAction(title: "Ver nuvem 3D", style: .default) { _ in
+                    guard let nav = self.navigationController else { return }
+                    var vcs = nav.viewControllers; vcs.removeLast(); vcs.append(ViewerViewController(file: html))
+                    nav.setViewControllers(vcs, animated: true)
+                })
             }
+            a.addAction(UIAlertAction(title: "Fechar", style: .cancel) { _ in self.navigationController?.popViewController(animated: true) })
+            self.present(a, animated: true)
         }
         present(activity, animated: true)
     }

@@ -7,7 +7,7 @@ final class StartViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Levantamento LiDAR 2.4"
+        title = "Levantamento LiDAR 2.5"
         view.backgroundColor = .systemBackground
 
         let info = UILabel()
@@ -51,6 +51,17 @@ final class StartViewController: UIViewController {
             self?.navigationController?.pushViewController(LaserTestViewController(), animated: true)
         }, for: .touchUpInside)
 
+        let listButton = UIButton(type: .system)
+        var liConfig = UIButton.Configuration.tinted()
+        liConfig.title = "Ver levantamentos em 3D"
+        liConfig.image = UIImage(systemName: "cube.transparent"); liConfig.imagePadding = 8
+        liConfig.cornerStyle = .large
+        liConfig.buttonSize = .large
+        listButton.configuration = liConfig
+        listButton.addAction(UIAction { [weak self] _ in
+            self?.navigationController?.pushViewController(SurveysListViewController(style: .insetGrouped), animated: true)
+        }, for: .touchUpInside)
+
         let footer = UILabel()
         footer.numberOfLines = 0
         footer.font = .preferredFont(forTextStyle: .footnote)
@@ -58,7 +69,7 @@ final class StartViewController: UIViewController {
         footer.text = "Os levantamentos ficam na app Ficheiros › No meu iPhone › Levantamento LiDAR."
 
         // Botões primeiro (sempre visíveis), instruções por baixo, tudo dentro de um scroll.
-        let stack = UIStackView(arrangedSubviews: [button, laserButton, footer, info])
+        let stack = UIStackView(arrangedSubviews: [button, listButton, laserButton, footer, info])
         stack.axis = .vertical
         stack.spacing = 16
         stack.setCustomSpacing(24, after: footer)

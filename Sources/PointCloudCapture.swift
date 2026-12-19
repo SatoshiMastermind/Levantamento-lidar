@@ -42,6 +42,8 @@ final class AnchoredCloud {
     // Parâmetros
     let localVoxel: Float
     let outputVoxel: Float
+    /// Pontos já no referencial CAD (para o visualizador 3D), libertados depois de usados.
+    var lastCAD: ([SIMD3<Float>], [SIMD3<UInt16>])?
     let pixelStride: Int
     let minDepth: Float = 0.5      // muito perto o LiDAR puxa as paredes para a frente
     let maxDepth: Float = 3.5      // muito longe perde precisão
@@ -323,7 +325,7 @@ final class AnchoredCloud {
             }
         }
         try Self.writePLY(global, voxelSize: outputVoxel, to: url)
-        try? Self.writeLAS(global, to: url.deletingLastPathComponent().appendingPathComponent("nuvem_CAD.las"))
+        lastCAD = try? Self.writeLAS(global, to: url.deletingLastPathComponent().appendingPathComponent("nuvem_CAD.las"))
         stats.points = global.count
         let mean = corrections.isEmpty ? 0 : corrections.reduce(0, +) / Double(corrections.count)
         return DriftReport(keyframes: keyframes.count, correcaoMediaCm: (mean * 10).rounded() / 10,
@@ -362,7 +364,8 @@ final class AnchoredCloud {
 
     /// Nuvem para CAD (ZWCAD/AutoCAD): LAS 1.2 formato 2 (XYZ + RGB), metros, Z para cima,
     /// chão em Z = 0 e paredes dominantes alinhadas com os eixos X/Y (planta não espelhada).
-    static func writeLAS(_ voxels: [Int64: Voxel], to url: URL) throws {
+    @discardableResult
+    static func writeLAS(_ voxels: [Int64: Voxel], to url: URL) throws -> ([SIMD3<Float>], [SIMD3<UInt16>]) {
         var pts: [SIMD3<Float>] = []
         var cols: [SIMD3<UInt16>] = []
         pts.reserveCapacity(voxels.count); cols.reserveCapacity(voxels.count)
@@ -374,7 +377,7 @@ final class AnchoredCloud {
             let b = UInt16(max(0, min(255, (v.b / n).rounded()))) &* 257
             cols.append(SIMD3<UInt16>(r, g, b))
         }
-        guard !pts.isEmpty else { return }
+        guard !pts.isEmpty else { return ([], []) }
         // chão: moda das alturas na metade inferior (bins de 1 cm)
         var ymin = Float.greatestFiniteMagnitude, ymax = -Float.greatestFiniteMagnitude
         for p in pts { ymin = min(ymin, p.y); ymax = max(ymax, p.y) }
@@ -454,6 +457,50 @@ final class AnchoredCloud {
             if buf.count > (1 << 20) { handle.write(buf); buf.removeAll(keepingCapacity: true) }
         }
         if !buf.isEmpty { handle.write(buf) }
+        let cad: [SIMD3<Float>] = out.map { SIMD3<Float>(Float($0.x - offX), Float($0.y - offY), Float($0.z)) }
+        return (cad, cols)
+    }
+
+    /// Visualizador 3D autónomo (HTML com three.js e a nuvem embutidos; abre sem internet, no iPhone ou no PC).
+    static func writeViewer(_ pts: [SIMD3<Float>], _ cols: [SIMD3<UInt16>], template: URL,
+                            titulo: String, subtitulo: String, bosch: String, to url: URL) throws {
+        guard !pts.isEmpty else { return }
+        let maxN = 1_500_000
+        var sel: [Int]
+        if pts.count > maxN {
+            let step = Double(pts.count) / Double(maxN)
+            sel = (0..<maxN).map { Int(Double($0) * step) }
+        } else {
+            sel = Array(0..<pts.count)
+        }
+        // altura do teto: moda das alturas acima de 1,5 m
+        var hist = [Int](repeating: 0, count: 300)
+        for i in sel {
+            let h = pts[i].z
+            if h > 1.5 && h < 4.5 { hist[min(299, Int((h - 1.5) / 0.01))] += 1 }
+        }
+        var hb = 0
+        for k in 0..<300 where hist[k] > hist[hb] { hb = k }
+        let ceil = 1.5 + Float(hb) * 0.01
+        var main: [Int] = [], teto: [Int] = []
+        for i in sel { if pts[i].z > ceil - 0.10 { teto.append(i) } else { main.append(i) } }
+        let ordem = main + teto
+        var mn = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+        for i in ordem { mn = simd_min(mn, pts[i]) }
+        var d = Data()
+        d.reserveCapacity(20 + ordem.count * 9)
+        func i32(_ x: Int32) { var y = x.littleEndian; withUnsafeBytes(of: &y) { d.append(contentsOf: $0) } }
+        func f32(_ x: Float) { var y = x; withUnsafeBytes(of: &y) { d.append(contentsOf: $0) } }
+        func u16(_ x: Float) { var y = UInt16(max(0, min(65535, (x * 1000).rounded()))).littleEndian; withUnsafeBytes(of: &y) { d.append(contentsOf: $0) } }
+        i32(Int32(main.count)); i32(Int32(teto.count)); f32(mn.x); f32(mn.z); f32(mn.y)
+        for i in ordem { let p = pts[i] - mn; u16(p.x); u16(p.z); u16(p.y) }
+        for i in ordem { let c = cols[i]; d.append(UInt8(c.x / 257)); d.append(UInt8(c.y / 257)); d.append(UInt8(c.z / 257)) }
+        var html = try String(contentsOf: template, encoding: .utf8)
+        html = html.replacingOccurrences(of: "%%TITULO%%", with: titulo)
+        html = html.replacingOccurrences(of: "%%SUBTITULO%%", with: subtitulo)
+        html = html.replacingOccurrences(of: "%%BOSCH%%", with: bosch)
+        html = html.replacingOccurrences(of: "%%DADOS%%", with: d.base64EncodedString())
+        try html.write(to: url, atomically: true, encoding: .utf8)
     }
 
     func writePhotoIndex(to url: URL) throws {
