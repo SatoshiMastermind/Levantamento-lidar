@@ -403,6 +403,25 @@ struct LaserMark: Codable {
     var foto: String
     var poseColunas: [[Float]]
     var anchorId: String?
+    /// "livre", "ponta_parede_A", "ponta_parede_B" ou "largura_vao"
+    var tipo: String = "livre"
+    /// Vão a que a medida pertence (quando tipo = largura_vao)
+    var vao: String? = nil
+}
+
+/// Vão ou elemento marcado durante a captura (porta, janela, roupeiro, lareira, escada…).
+struct VaoMark: Codable {
+    var id: String
+    var categoria: String          // porta, janela, roupeiro, outro
+    var tipo: String               // ex.: "1 folha", "Correr", "Lareira"
+    var dobradica: String?         // "esquerda"/"direita", vista de quem marcou
+    var abre: String?              // "para_mim"/"para_longe", em relação a quem marcou
+    var ponto: [Float]?            // ponto da mira na superfície (mundo, m)
+    var poseColunas: [[Float]]     // pose da câmara no momento da marcação
+    var foto: String
+    var anchorId: String?
+    var timestamp: TimeInterval
+    var larguraBosch: Double?
 }
 
 /// Delegate da sessão AR do modo HD (fila própria, fora da thread principal).
@@ -410,12 +429,25 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
     let cloud: AnchoredCloud
     var photoFolder: URL?
     private(set) var marks: [LaserMark] = []
-    private var pendingMarks: [Double] = []
+    private(set) var vaos: [VaoMark] = []
+    private var pendingMarks: [(Double, String, String?)] = []
     var onMarkSaved: ((LaserMark) -> Void)?
     private let ci = CIContext()
 
     /// Chamar na fila do delegate: a medida é gravada com o próximo frame.
-    func addLaser(_ m: Double) { pendingMarks.append(m) }
+    func addLaser(_ m: Double, tipo: String = "livre", vao: String? = nil) { pendingMarks.append((m, tipo, vao)) }
+
+    /// Chamar na fila do delegate. Grava a foto do momento da marcação.
+    func addVao(_ v: VaoMark, image: CVPixelBuffer) {
+        var v = v
+        v.anchorId = cloud.currentKeyframeId?.uuidString
+        if let folder = photoFolder, let cs = CGColorSpace(name: CGColorSpace.sRGB),
+           let data = ci.jpegRepresentation(of: CIImage(cvPixelBuffer: image), colorSpace: cs,
+                                            options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.8]) {
+            try? data.write(to: folder.appendingPathComponent(v.foto))
+        }
+        vaos.append(v)
+    }
 
     private func saveMarks(_ frame: ARFrame) {
         guard !pendingMarks.isEmpty else { return }
@@ -423,7 +455,7 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
         pendingMarks.removeAll()
         let t = frame.camera.transform
         let pose = [t.columns.0, t.columns.1, t.columns.2, t.columns.3].map { [$0.x, $0.y, $0.z, $0.w] }
-        for v in values {
+        for (v, tipo, vao) in values {
             let id = "M\(marks.count + 1)"
             let name = "medida_\(id).jpg"
             if let folder = photoFolder, let cs = CGColorSpace(name: CGColorSpace.sRGB),
@@ -432,7 +464,8 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
                 try? data.write(to: folder.appendingPathComponent(name))
             }
             let mark = LaserMark(id: id, metros: v, timestamp: frame.timestamp, foto: name, poseColunas: pose,
-                                 anchorId: cloud.currentKeyframeId?.uuidString)
+                                 anchorId: cloud.currentKeyframeId?.uuidString, tipo: tipo, vao: vao)
+            if let vao, let i = vaos.firstIndex(where: { $0.id == vao }) { vaos[i].larguraBosch = v }
             marks.append(mark)
             onMarkSaved?(mark)
         }

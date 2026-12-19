@@ -7,7 +7,7 @@ final class StartViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Levantamento LiDAR 1.9"
+        title = "Levantamento LiDAR 2.0"
         view.backgroundColor = .systemBackground
 
         let info = UILabel()
@@ -20,7 +20,9 @@ final class StartViewController: UIViewController {
         3. Se aparecer "Zona já captada", avance: a app não grava repassagens (é isso que evita paredes duplicadas).
         4. Se aparecer o aviso vermelho, volte devagar a uma zona já captada até ele desaparecer.
         5. Bosch: ligue-o no ecrã de captura e, ao disparar, aponte o telemóvel na MESMA direção do laser (mira amarela). 2 medidas por divisão, em parede lisa; o pé-direito num sítio sem tapete.
-        6. No fim, volte ao ponto de partida da casa, toque em Concluir e envie o ZIP.
+        6. VÃOS: em cada porta, janela, roupeiro embutido, lareira e escada, ponha a mira no centro, toque em "Marcar vão" e escolha o tipo e o sentido de abertura. Se o Bosch estiver ligado, dispare logo a seguir para registar a largura.
+        7. Paredes que pareçam tortas: ative "Bosch: pontas de parede" e meça a mesma distância nas duas pontas (A e B).
+        8. No fim, volte ao ponto de partida da casa, toque em Concluir e envie o ZIP.
         """
 
         let button = UIButton(type: .system)

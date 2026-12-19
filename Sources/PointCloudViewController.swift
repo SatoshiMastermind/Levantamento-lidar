@@ -28,6 +28,12 @@ final class PointCloudViewController: UIViewController {
     private let lostBanner = UILabel()
     private var notNormalSince: Date?
     private let haptic = UINotificationFeedbackGenerator()
+    private let vaoButton = UIButton(type: .system)
+    private let modeButton = UIButton(type: .system)
+    private var modoPontas = false
+    private var proximaPonta = "A"
+    private var vaoCount = 0
+    private var ultimoVao: (id: String, t: Date)?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -58,7 +64,15 @@ final class PointCloudViewController: UIViewController {
             }
             handler.onMarkSaved = { [weak self] mark in
                 DispatchQueue.main.async {
-                    self?.showToast("\(mark.id): \(String(format: "%.3f", mark.metros).replacingOccurrences(of: ".", with: ",")) m registada com foto")
+                    let v = String(format: "%.3f", mark.metros).replacingOccurrences(of: ".", with: ",")
+                    let oque: String
+                    switch mark.tipo {
+                    case "largura_vao": oque = "largura de \(mark.vao ?? "vão")"
+                    case "ponta_parede_A": oque = "parede, ponta A"
+                    case "ponta_parede_B": oque = "parede, ponta B"
+                    default: oque = "medida livre"
+                    }
+                    self?.showToast("\(mark.id) \(oque): \(v) m")
                 }
             }
             handler.onError = { [weak self] err in
@@ -88,7 +102,16 @@ final class PointCloudViewController: UIViewController {
         laser.onChange = { [weak self] in self?.refreshLaserButton() }
         laser.onMeasurement = { [weak self] m in
             guard let self, let handler = self.handler else { return }
-            self.queue.async { handler.addLaser(m) }
+            var tipo = "livre"
+            var vao: String? = nil
+            if let u = self.ultimoVao, Date().timeIntervalSince(u.t) < 30 {
+                tipo = "largura_vao"; vao = u.id; self.ultimoVao = nil
+            } else if self.modoPontas {
+                tipo = "ponta_parede_" + self.proximaPonta
+                self.proximaPonta = self.proximaPonta == "A" ? "B" : "A"
+                self.refreshModeButton()
+            }
+            self.queue.async { handler.addLaser(m, tipo: tipo, vao: vao) }
         }
         refreshLaserButton()
     }
@@ -101,7 +124,88 @@ final class PointCloudViewController: UIViewController {
         default: c?.title = "Ligar Bosch"; c?.baseBackgroundColor = nil
         }
         laserButton.configuration = c
-        crosshair.isHidden = laser.state != .ready
+        crosshair.layer.borderColor = (laser.state == .ready ? UIColor.systemYellow : UIColor.white.withAlphaComponent(0.8)).cgColor
+    }
+
+    private func refreshModeButton() {
+        var c = modeButton.configuration
+        c?.title = modoPontas ? "Bosch: pontas de parede (\(proximaPonta))" : "Bosch: medida livre"
+        c?.baseBackgroundColor = modoPontas ? .systemTeal : nil
+        modeButton.configuration = c
+    }
+
+    // MARK: - Marcação de vãos
+
+    private func pick(_ title: String, _ message: String?, _ options: [String], _ done: @escaping (String) -> Void) {
+        let a = UIAlertController(title: title, message: message, preferredStyle: .actionSheet)
+        for o in options { a.addAction(UIAlertAction(title: o, style: .default) { _ in done(o) }) }
+        a.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
+        a.popoverPresentationController?.sourceView = view
+        a.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 120, width: 1, height: 1)
+        present(a, animated: true)
+    }
+
+    @objc private func vaoTapped() {
+        guard let frame = arView.session.currentFrame else { return }
+        let center = CGPoint(x: arView.bounds.midX, y: arView.bounds.midY)
+        let hit = arView.raycast(from: center, allowing: .estimatedPlane, alignment: .any).first
+        let p: SIMD4<Float>? = hit?.worldTransform.columns.3
+        let t = frame.camera.transform
+        let pose = [t.columns.0, t.columns.1, t.columns.2, t.columns.3].map { [$0.x, $0.y, $0.z, $0.w] }
+        let image = frame.capturedImage
+        let ts = frame.timestamp
+        let ponto: [Float]? = p.map { [$0.x, $0.y, $0.z] }
+
+        let save: (String, String, String?, String?) -> Void = { [weak self] cat, tipo, dob, abre in
+            guard let self, let handler = self.handler else { return }
+            self.vaoCount += 1
+            let id = "V\(self.vaoCount)"
+            let v = VaoMark(id: id, categoria: cat, tipo: tipo, dobradica: dob, abre: abre, ponto: ponto,
+                            poseColunas: pose, foto: "vao_\(id).jpg", anchorId: nil, timestamp: ts, larguraBosch: nil)
+            self.queue.async { handler.addVao(v, image: image) }
+            if let p { self.addMarker(SIMD3<Float>(p.x, p.y, p.z)) }
+            self.ultimoVao = (id, Date())
+            self.haptic.notificationOccurred(.success)
+            let extra = self.laser.state == .ready ? " — dispare o Bosch para a largura (30 s)" : ""
+            self.showToast("\(id): \(cat) \(tipo.lowercased())\(extra)")
+        }
+        let doorSwing: (String, String) -> Void = { [weak self] cat, tipo in
+            self?.pick("Dobradiça", "Do lado de onde está agora, olhando para o vão", ["Esquerda", "Direita"]) { dob in
+                self?.pick("A folha abre…", nil, ["Para mim", "Para longe de mim"]) { ab in
+                    save(cat, tipo, dob.lowercased(), ab == "Para mim" ? "para_mim" : "para_longe")
+                }
+            }
+        }
+        pick("Marcar vão", "A mira deve estar no centro do vão ou do elemento.", ["Porta", "Janela", "Roupeiro embutido", "Outro elemento"]) { [weak self] cat in
+            switch cat {
+            case "Porta":
+                self?.pick("Tipo de porta", nil, ["1 folha", "2 folhas", "Correr à vista", "Correr embutida", "Sacada", "Vão sem porta"]) { tipo in
+                    switch tipo {
+                    case "1 folha", "Sacada": doorSwing("porta", tipo)
+                    case "2 folhas":
+                        self?.pick("As folhas abrem…", nil, ["Para mim", "Para longe de mim"]) { ab in
+                            save("porta", tipo, nil, ab == "Para mim" ? "para_mim" : "para_longe")
+                        }
+                    default: save("porta", tipo, nil, nil)
+                    }
+                }
+            case "Janela":
+                self?.pick("Tipo de janela", nil, ["Correr", "Batente 1 folha", "Batente 2 folhas", "Basculante", "Fixa"]) { tipo in
+                    if tipo == "Batente 1 folha" { doorSwing("janela", tipo) } else { save("janela", tipo, nil, nil) }
+                }
+            case "Roupeiro embutido":
+                self?.pick("Portas do roupeiro", nil, ["Correr", "De abrir"]) { tipo in save("roupeiro", tipo, nil, nil) }
+            default:
+                self?.pick("Elemento", nil, ["Lareira", "Escada (sobe para onde aponto)", "Pilar", "Nicho / courette"]) { tipo in save("outro", tipo, nil, nil) }
+            }
+        }
+    }
+
+    private func addMarker(_ p: SIMD3<Float>) {
+        let anchor = AnchorEntity(world: p)
+        let ball = ModelEntity(mesh: .generateSphere(radius: 0.035), materials: [UnlitMaterial(color: .systemOrange)])
+        anchor.addChild(ball)
+        arView.scene.addAnchor(anchor)
     }
 
     private func showToast(_ text: String) {
@@ -185,7 +289,7 @@ final class PointCloudViewController: UIViewController {
         crosshair.layer.borderColor = UIColor.systemYellow.cgColor
         crosshair.layer.borderWidth = 2
         crosshair.layer.cornerRadius = 22
-        crosshair.isHidden = true
+        crosshair.isHidden = false
         let dot = UIView(frame: CGRect(x: 19, y: 19, width: 6, height: 6))
         dot.backgroundColor = .systemYellow
         dot.layer.cornerRadius = 3
@@ -202,8 +306,21 @@ final class PointCloudViewController: UIViewController {
         lostBanner.isHidden = true
         view.addSubview(lostBanner)
 
-        let bottom = UIStackView(arrangedSubviews: [pauseButton, finishButton])
-        bottom.spacing = 16
+        var vc = UIButton.Configuration.filled(); vc.title = "Marcar vão"; vc.cornerStyle = .capsule
+        vc.image = UIImage(systemName: "door.left.hand.open"); vc.imagePadding = 6; vc.baseBackgroundColor = .systemOrange
+        vaoButton.configuration = vc
+        vaoButton.addTarget(self, action: #selector(vaoTapped), for: .touchUpInside)
+        var mc = UIButton.Configuration.gray(); mc.cornerStyle = .capsule; mc.title = "Bosch: medida livre"
+        modeButton.configuration = mc
+        modeButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.modoPontas.toggle(); self.proximaPonta = "A"; self.refreshModeButton()
+        }, for: .touchUpInside)
+        modeButton.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(modeButton)
+
+        let bottom = UIStackView(arrangedSubviews: [vaoButton, pauseButton, finishButton])
+        bottom.spacing = 10
         [statusLabel, warningLabel, legend, bottom, cancelButton, spinner].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview($0)
@@ -227,6 +344,8 @@ final class PointCloudViewController: UIViewController {
             spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             laserButton.topAnchor.constraint(equalTo: warningLabel.bottomAnchor, constant: 8),
             laserButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            modeButton.topAnchor.constraint(equalTo: laserButton.bottomAnchor, constant: 8),
+            modeButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             toast.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -60),
             toast.heightAnchor.constraint(equalToConstant: 44),
@@ -352,6 +471,11 @@ final class PointCloudViewController: UIViewController {
                 do { try MeshOBJWriter.write(meshes, to: obj); files.append(obj) }
                 catch { notes.append("OBJ: \(error.localizedDescription)") }
             }
+            if !handler.vaos.isEmpty {
+                let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+                let url = folder.appendingPathComponent("vaos.json")
+                if (try? enc.encode(handler.vaos).write(to: url)) != nil { files.append(url) }
+            }
             if !handler.marks.isEmpty {
                 let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
                 let url = folder.appendingPathComponent("medidas_bosch.json")
@@ -360,9 +484,23 @@ final class PointCloudViewController: UIViewController {
             let poses = folder.appendingPathComponent("fotos/poses.json")
             if (try? cloud.writePhotoIndex(to: poses)) != nil { files.append(poses) }
 
+            var medidas: [String] = []
+            for m in handler.marks {
+                let extra: String = m.vao ?? ""
+                medidas.append("\(m.id)=\(m.metros) [\(m.tipo) \(extra)]")
+            }
+            let medidasTxt: String = medidas.joined(separator: ", ")
+            var vs: [String] = []
+            for v in handler.vaos {
+                let dob: String = v.dobradica ?? "-"
+                let ab: String = v.abre ?? "-"
+                vs.append("\(v.id) \(v.categoria) \(v.tipo) dob=\(dob) abre=\(ab)")
+            }
+            let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v1.9, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
-            Medidas Bosch registadas: \(handler.marks.map { "\($0.id)=\($0.metros)" }.joined(separator: ", "))
+            Levantamento em nuvem - LiDAR iPhone (v2.0, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Medidas Bosch registadas: \(medidasTxt)
+            Vaos marcados: \(vaosTxt)
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
             Leituras de profundidade integradas: \(cloud.stats.frames)
             Leituras ignoradas por repassagem: \(cloud.stats.skippedFrames)
