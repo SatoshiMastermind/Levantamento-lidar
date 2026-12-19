@@ -21,8 +21,11 @@ final class AnchoredCloud {
     final class Keyframe {
         let id: UUID
         let initial: simd_float4x4
+        let created: TimeInterval
         var voxels: [Int64: Voxel] = [:]
-        init(id: UUID, initial: simd_float4x4) { self.id = id; self.initial = initial }
+        init(id: UUID, initial: simd_float4x4, created: TimeInterval) {
+            self.id = id; self.initial = initial; self.created = created
+        }
     }
 
     struct Stats {
@@ -32,6 +35,8 @@ final class AnchoredCloud {
         var photos = 0
         var goodDepthRatio: Float = 1     // fração de pixels com confiança alta no último frame
         var speed: Float = 0              // m/s
+        var revisiting = false            // a câmara está a repassar uma zona já gravada
+        var skippedFrames = 0             // leituras não gravadas por serem repassagens
     }
 
     // Parâmetros
@@ -45,6 +50,11 @@ final class AnchoredCloud {
     let depthBias: Float = 0.017
     let keyframeDistance: Float = 0.5
     let keyframeAngle: Float = 20
+    /// Repassagens: uma zona vista há mais de `revisitAge` segundos, de uma posição a menos de
+    /// `revisitDistance` e com direção semelhante, não é gravada outra vez (evita paredes duplicadas).
+    let revisitAge: TimeInterval = 15
+    let revisitDistance: Float = 0.6
+    let revisitAngle: Float = 30
 
     /// Chamado (na fila de processamento) quando é preciso acrescentar uma âncora à sessão.
     var requestAnchor: ((ARAnchor) -> Void)?
@@ -86,6 +96,18 @@ final class AnchoredCloud {
         return (ix << 42) | (iy << 21) | iz
     }
 
+    private func isRevisit(_ camT: simd_float4x4, now: TimeInterval) -> Bool {
+        let p = Self.position(camT)
+        let f = simd_normalize(-SIMD3<Float>(camT.columns.2.x, camT.columns.2.y, camT.columns.2.z))
+        let cosMax = cos(revisitAngle * .pi / 180)
+        for kf in keyframes where now - kf.created > revisitAge && kf !== current {
+            guard simd_length(Self.position(kf.initial) - p) < revisitDistance else { continue }
+            let g = simd_normalize(-SIMD3<Float>(kf.initial.columns.2.x, kf.initial.columns.2.y, kf.initial.columns.2.z))
+            if simd_dot(f, g) > cosMax { return true }
+        }
+        return false
+    }
+
     // MARK: - Integração de um frame (chamar sempre na mesma fila)
 
     func process(_ frame: ARFrame) {
@@ -100,12 +122,19 @@ final class AnchoredCloud {
         lastTransform = camT
         lastTimestamp = frame.timestamp
 
+        if isRevisit(camT, now: frame.timestamp) {
+            stats.revisiting = true
+            stats.skippedFrames += 1
+            return
+        }
+        stats.revisiting = false
+
         guard let depthData = frame.sceneDepth, let confMap = depthData.confidenceMap else { return }
 
         // Keyframe novo?
         if current == nil || Self.moved(current!.initial, camT, dist: keyframeDistance, angleDeg: keyframeAngle) {
             let anchor = ARAnchor(name: "kf", transform: camT)
-            let kf = Keyframe(id: anchor.identifier, initial: camT)
+            let kf = Keyframe(id: anchor.identifier, initial: camT, created: frame.timestamp)
             keyframes.append(kf)
             current = kf
             stats.keyframes = keyframes.count
@@ -359,6 +388,7 @@ func captureWarning(tracking: ARCamera.TrackingState, stats: AnchoredCloud.Stats
     case .normal: break
     }
     if stats.speed > 0.9 { return "Demasiado rápido — abrande para medir bem" }
+    if stats.revisiting { return "Zona já captada — avance (as repassagens não são gravadas)" }
     if stats.frames > 5 && stats.goodDepthRatio < 0.25 {
         return "Pouca profundidade útil — mantenha-se a 0,5–3,5 m das paredes (vidro ou espelho?)"
     }
