@@ -33,7 +33,8 @@ final class PointCloudViewController: UIViewController {
     private var modoPontas = false
     private var proximaPonta = "A"
     private var vaoCount = 0
-    private var ultimoVao: (id: String, t: Date)?
+    private var vaoArmado: String?
+    private let widthButton = UIButton(type: .system)
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -104,8 +105,8 @@ final class PointCloudViewController: UIViewController {
             guard let self, let handler = self.handler else { return }
             var tipo = "livre"
             var vao: String? = nil
-            if let u = self.ultimoVao, Date().timeIntervalSince(u.t) < 30 {
-                tipo = "largura_vao"; vao = u.id; self.ultimoVao = nil
+            if let a = self.vaoArmado {
+                tipo = "largura_vao"; vao = a; self.vaoArmado = nil; self.widthButton.isHidden = true
             } else if self.modoPontas {
                 tipo = "ponta_parede_" + self.proximaPonta
                 self.proximaPonta = self.proximaPonta == "A" ? "B" : "A"
@@ -148,8 +149,8 @@ final class PointCloudViewController: UIViewController {
     @objc private func vaoTapped() {
         guard let frame = arView.session.currentFrame else { return }
         let center = CGPoint(x: arView.bounds.midX, y: arView.bounds.midY)
-        let hit = arView.raycast(from: center, allowing: .estimatedPlane, alignment: .any).first
-        let p: SIMD4<Float>? = hit?.worldTransform.columns.3
+        var p: SIMD4<Float>? = Self.depthPoint(frame)
+        if p == nil { p = arView.raycast(from: center, allowing: .estimatedPlane, alignment: .any).first?.worldTransform.columns.3 }
         let t = frame.camera.transform
         let pose = [t.columns.0, t.columns.1, t.columns.2, t.columns.3].map { [$0.x, $0.y, $0.z, $0.w] }
         let image = frame.capturedImage
@@ -164,10 +165,18 @@ final class PointCloudViewController: UIViewController {
                             poseColunas: pose, foto: "vao_\(id).jpg", anchorId: nil, timestamp: ts, larguraBosch: nil)
             self.queue.async { handler.addVao(v, image: image) }
             if let p { self.addMarker(SIMD3<Float>(p.x, p.y, p.z)) }
-            self.ultimoVao = (id, Date())
             self.haptic.notificationOccurred(.success)
-            let extra = self.laser.state == .ready ? " — dispare o Bosch para a largura (30 s)" : ""
-            self.showToast("\(id): \(cat) \(tipo.lowercased())\(extra)")
+            self.showToast("\(id): \(cat) \(tipo.lowercased()) registado")
+            var wc = self.widthButton.configuration
+            wc?.title = "Medir largura de \(id) com o Bosch"
+            self.widthButton.configuration = wc
+            self.widthButton.tag = self.vaoCount
+            self.widthButton.isHidden = false
+            self.vaoArmado = nil
+            let n = self.vaoCount
+            DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
+                if let self, self.widthButton.tag == n, self.vaoArmado == nil { self.widthButton.isHidden = true }
+            }
         }
         let doorSwing: (String, String) -> Void = { [weak self] cat, tipo in
             self?.pick("Dobradiça", "Do lado de onde está agora, olhando para o vão", ["Esquerda", "Direita"]) { dob in
@@ -199,6 +208,45 @@ final class PointCloudViewController: UIViewController {
                 self?.pick("Elemento", nil, ["Lareira", "Escada (sobe para onde aponto)", "Pilar", "Nicho / courette"]) { tipo in save("outro", tipo, nil, nil) }
             }
         }
+    }
+
+    /// Ponto da superfície no centro do ecrã a partir da profundidade LiDAR (mediana 7x7, confiança alta).
+    private static func depthPoint(_ frame: ARFrame) -> SIMD4<Float>? {
+        guard let sd = frame.sceneDepth else { return nil }
+        let dm = sd.depthMap
+        CVPixelBufferLockBaseAddress(dm, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(dm, .readOnly) }
+        let w = CVPixelBufferGetWidth(dm), h = CVPixelBufferGetHeight(dm)
+        guard let base = CVPixelBufferGetBaseAddress(dm) else { return nil }
+        let rowBytes = CVPixelBufferGetBytesPerRow(dm)
+        var conf: UnsafeMutableRawPointer? = nil
+        var confRow = 0
+        if let cm = sd.confidenceMap {
+            CVPixelBufferLockBaseAddress(cm, .readOnly)
+            conf = CVPixelBufferGetBaseAddress(cm); confRow = CVPixelBufferGetBytesPerRow(cm)
+        }
+        defer { if let cm = sd.confidenceMap { CVPixelBufferUnlockBaseAddress(cm, .readOnly) } }
+        var vals: [Float] = []
+        let cx = w / 2, cy = h / 2
+        for dy in -3...3 {
+            for dx in -3...3 {
+                let x = cx + dx, y = cy + dy
+                let d = base.advanced(by: y * rowBytes).assumingMemoryBound(to: Float32.self)[x]
+                var ok = d > 0.2 && d < 6
+                if let conf { ok = ok && conf.advanced(by: y * confRow).assumingMemoryBound(to: UInt8.self)[x] >= 1 }
+                if ok { vals.append(d) }
+            }
+        }
+        guard vals.count >= 8 else { return nil }
+        vals.sort()
+        let d = vals[vals.count / 2] + 0.017
+        // centro do ecrã = centro da imagem; raio da câmara pelo ponto principal
+        let K = frame.camera.intrinsics
+        let res = frame.camera.imageResolution
+        let u = Float(res.width) / 2, v = Float(res.height) / 2
+        let xn = (u - K[2][0]) / K[0][0], yn = (v - K[2][1]) / K[1][1]
+        let pc = SIMD4<Float>(xn * d, -yn * d, -d, 1)
+        return frame.camera.transform * pc
     }
 
     private func addMarker(_ p: SIMD3<Float>) {
@@ -318,6 +366,19 @@ final class PointCloudViewController: UIViewController {
         }, for: .touchUpInside)
         modeButton.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(modeButton)
+        var wbc = UIButton.Configuration.filled(); wbc.cornerStyle = .capsule; wbc.baseBackgroundColor = .systemYellow
+        wbc.baseForegroundColor = .black; wbc.title = "Medir largura"
+        widthButton.configuration = wbc
+        widthButton.isHidden = true
+        widthButton.translatesAutoresizingMaskIntoConstraints = false
+        widthButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.vaoArmado = "V\(self.widthButton.tag)"
+            var c = self.widthButton.configuration
+            c?.title = "Dispare o Bosch: largura de \(self.vaoArmado ?? "")"
+            self.widthButton.configuration = c
+        }, for: .touchUpInside)
+        view.addSubview(widthButton)
 
         let bottom = UIStackView(arrangedSubviews: [vaoButton, pauseButton, finishButton])
         bottom.spacing = 10
@@ -345,6 +406,8 @@ final class PointCloudViewController: UIViewController {
             laserButton.topAnchor.constraint(equalTo: warningLabel.bottomAnchor, constant: 8),
             laserButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             modeButton.topAnchor.constraint(equalTo: laserButton.bottomAnchor, constant: 8),
+            widthButton.bottomAnchor.constraint(equalTo: legend.topAnchor, constant: -10),
+            widthButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             modeButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             toast.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -60),
@@ -498,7 +561,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v2.0, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v2.1, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
