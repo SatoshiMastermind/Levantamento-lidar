@@ -35,6 +35,7 @@ final class PointCloudViewController: UIViewController {
     private var vaoCount = 0
     private var vaoArmado: String?
     private var boschCount = 0
+    private var vaoDistArmado: String?
     private var vaosLidar: [(id: String, desc: String, w: Double)] = []
     private var vaosLigados: Set<String> = []
     private let widthButton = UIButton(type: .system)
@@ -109,7 +110,10 @@ final class PointCloudViewController: UIViewController {
             guard let self, let handler = self.handler else { return }
             var tipo = "livre"
             var vao: String? = nil
-            if let a = self.vaoArmado {
+            if let a = self.vaoDistArmado {
+                tipo = "distancia_parede"; vao = a; self.vaoDistArmado = nil
+                self.showToast("\(a): distância à parede registada")
+            } else if let a = self.vaoArmado {
                 tipo = "largura_vao"; vao = a; self.vaosLigados.insert(a); self.vaoArmado = nil; self.widthButton.isHidden = true
             } else if self.modoPontas {
                 tipo = "ponta_parede_" + self.proximaPonta
@@ -166,6 +170,8 @@ final class PointCloudViewController: UIViewController {
 
         var jambs: ([Float]?, [Float]?) = (nil, nil)
         var alturas: ([Float]?, [Float]?) = (nil, nil)
+        var parede: [Float]? = nil
+        let proximoId = "V\(vaoCount + 1)"
         let save: (String, String, String?, String?) -> Void = { [weak self] cat, tipo, dob, abre in
             guard let self, let handler = self.handler else { return }
             self.vaoCount += 1
@@ -176,12 +182,18 @@ final class PointCloudViewController: UIViewController {
             v.ombreiraPonto = jambs.1
             v.peitorilPonto = alturas.0
             v.vergaPonto = alturas.1
+            v.paredeRefPonto = parede
+            if let w = parede {
+                let ds = [jambs.0, jambs.1].compactMap { $0 }.map { Double(hypot($0[0] - w[0], $0[2] - w[2])) }
+                v.distanciaParedeLiDAR = ds.min()
+            }
             var an: [String: String] = ["pose": self.ancorarPose(t)]
             if let id = self.ancorar(ponto) { an["ponto"] = id }
             if let id = self.ancorar(jambs.0) { an["dobradica"] = id }
             if let id = self.ancorar(jambs.1) { an["ombreira"] = id }
             if let id = self.ancorar(alturas.0) { an["peitoril"] = id }
             if let id = self.ancorar(alturas.1) { an["verga"] = id }
+            if let id = self.ancorar(parede) { an["parede"] = id }
             v.ancoras = an
             if let a = jambs.0, let b = jambs.1 {
                 let dx = a[0] - b[0], dz = a[2] - b[2]
@@ -206,13 +218,35 @@ final class PointCloudViewController: UIViewController {
         // Alturas do vão: peitoril (janelas) e verga (todos), para cortes e alçados
         let heights: (String, @escaping () -> Void) -> Void = { [weak self] cat, done in
             guard let self else { return }
+            // Posição do vão: distância da ombreira à parede de referência (nunca centrar por defeito)
+            func paredeRef() {
+                guard cat == "janela" || cat == "porta" else { done(); return }
+                self.pick("Posição — PAREDE DE REFERÊNCIA", "Aponte a mira à parede perpendicular mais próxima do vão (onde vai encostar o Bosch), a meia altura, e toque em Marcar.", ["Marcar", "Saltar"]) { op in
+                    guard op == "Marcar" else { done(); return }
+                    parede = self.currentDepthPoint()
+                    if let p = parede { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemPurple) }
+                    let lidar: String = {
+                        guard let w = parede else { return "" }
+                        let ds = [jambs.0, jambs.1].compactMap { $0 }.map { hypot($0[0] - w[0], $0[2] - w[2]) }
+                        guard let d = ds.min() else { return "" }
+                        return "\n\nLiDAR: " + String(format: "%.2f", d).replacingOccurrences(of: ".", with: ",") + " m"
+                    }()
+                    self.vaoDistArmado = proximoId
+                    self.pick("Medir com o Bosch", "Encoste o Bosch a essa parede e meça até à ombreira mais próxima. A medida fica associada ao vão.\(lidar)", ["Continuar"]) { _ in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+                            if self?.vaoDistArmado == proximoId { self?.vaoDistArmado = nil }
+                        }
+                        done()
+                    }
+                }
+            }
             func verga() {
                 self.pick("Altura — VERGA", "Aponte a mira à parede logo acima do vão (verga), não ao vidro nem à folha, e toque em Marcar.", ["Marcar", "Saltar"]) { op in
                     if op == "Marcar" {
                         alturas.1 = self.currentDepthPoint()
                         if let p = alturas.1 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemBlue) }
                     }
-                    done()
+                    paredeRef()
                 }
             }
             if cat == "janela" {
@@ -769,7 +803,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v3.1, pontos ancorados, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v3.2, posicao dos vaos a parede de referencia, nome do projeto, pontos ancorados, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
@@ -798,9 +832,33 @@ final class PointCloudViewController: UIViewController {
                 guard let self else { return }
                 self.spinner.stopAnimating()
                 self.statusLabel.text = "  \(result.summary)  "
-                self.share(result)
+                self.pedirNome(result) { self.share($0) }
             }
         }
+    }
+
+    /// No fim: nome do projeto (fica em projeto.txt e no título do visualizador 3D).
+    private func pedirNome(_ result: ExportResult, then: @escaping (ExportResult) -> Void) {
+        let a = UIAlertController(title: "Nome do levantamento", message: "Por exemplo: Moradia Silva — rés-do-chão", preferredStyle: .alert)
+        a.addTextField { tf in tf.placeholder = "Projeto / piso"; tf.autocapitalizationType = .sentences; tf.clearButtonMode = .whileEditing }
+        a.addAction(UIAlertAction(title: "Saltar", style: .cancel) { _ in then(result) })
+        a.addAction(UIAlertAction(title: "Guardar", style: .default) { _ in
+            let nome = (a.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !nome.isEmpty else { then(result); return }
+            let folder = result.folder
+            DispatchQueue.global(qos: .userInitiated).async {
+                try? nome.write(to: folder.appendingPathComponent("projeto.txt"), atomically: true, encoding: .utf8)
+                let html = folder.appendingPathComponent("nuvem_3D.html")
+                if var h = try? String(contentsOf: html, encoding: .utf8) {
+                    h = h.replacingOccurrences(of: "Nuvem 3D — \(folder.lastPathComponent)", with: "Nuvem 3D — \(nome)")
+                    try? h.write(to: html, atomically: true, encoding: .utf8)
+                }
+                let zip = (try? SurveyFolders.zip(folder)) ?? result.zip
+                let r = ExportResult(folder: folder, files: result.files, zip: zip, summary: result.summary)
+                DispatchQueue.main.async { then(r) }
+            }
+        })
+        present(a, animated: true)
     }
 
     private func share(_ result: ExportResult) {

@@ -684,6 +684,9 @@ struct VaoMark: Codable {
     var dobradicaPonto: [Float]? = nil     // ombreira do lado das dobradiças (mundo, m)
     var ombreiraPonto: [Float]? = nil      // ombreira do lado do puxador (mundo, m)
     var larguraLiDAR: Double? = nil        // distância entre as duas ombreiras
+    var paredeRefPonto: [Float]? = nil      // ponto na parede de referência (para posicionar o vão)
+    var distanciaParedeLiDAR: Double? = nil // ombreira mais próxima → parede de referência (LiDAR)
+    var distanciaParedeBosch: Double? = nil // a mesma distância medida com o Bosch
     var ancoras: [String: String]? = nil   // âncora própria de cada ponto (ponto, dobradica, ombreira, peitoril, verga, pose)
     var corrigido: Bool? = nil             // true = pontos já no referencial final da nuvem
     var peitorilPonto: [Float]? = nil      // parte de baixo do vão (janelas)
@@ -712,7 +715,9 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
     }
 
     private func linkVao(_ m: LaserMark) {
-        if m.tipo == "largura_vao", let vao = m.vao, let i = vaos.firstIndex(where: { $0.id == vao }) { vaos[i].larguraBosch = m.metros }
+        guard let vao = m.vao, let i = vaos.firstIndex(where: { $0.id == vao }) else { return }
+        if m.tipo == "largura_vao" { vaos[i].larguraBosch = m.metros }
+        if m.tipo == "distancia_parede" { vaos[i].distanciaParedeBosch = m.metros }
     }
 
     /// No fim: substitui os pontos e poses pelas posições finais das respetivas âncoras (deriva e bússola corrigidas).
@@ -736,6 +741,7 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
             if let p = pos(an["ombreira"]) { vaos[i].ombreiraPonto = p; ok = true }
             if let p = pos(an["peitoril"]) { vaos[i].peitorilPonto = p; ok = true }
             if let p = pos(an["verga"]) { vaos[i].vergaPonto = p; ok = true }
+            if let p = pos(an["parede"]) { vaos[i].paredeRefPonto = p; ok = true }
             if let pid = an["pose"], let tp = T[pid] { vaos[i].poseColunas = cols(tp) }
             if let a = vaos[i].dobradicaPonto, let b = vaos[i].ombreiraPonto {
                 vaos[i].larguraLiDAR = Double(hypot(a[0] - b[0], a[2] - b[2]))
@@ -754,6 +760,7 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
             try? data.write(to: folder.appendingPathComponent(v.foto))
         }
         vaos.append(v)
+        for m in marks where m.vao == v.id { linkVao(m) }   // medidas Bosch tiradas antes de o vão ficar gravado
     }
 
     private func saveMarks(_ frame: ARFrame) {
