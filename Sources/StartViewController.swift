@@ -7,7 +7,7 @@ final class StartViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Levantamento LiDAR 2.7"
+        title = "Levantamento LiDAR 2.8"
         view.backgroundColor = .systemBackground
 
         let info = UILabel()
@@ -15,6 +15,7 @@ final class StartViewController: UIViewController {
         info.font = .preferredFont(forTextStyle: .callout)
         info.textColor = .secondaryLabel
         info.text = """
+        0. Antes de começar, afaste-se de objetos metálicos grandes durante uns segundos: a app usa a bússola para registar o norte.
         1. UMA VOLTA POR DIVISÃO: comece num canto e percorra as paredes devagar, a 0,5–3,5 m, apontando de frente para elas. Não volte atrás a repassar paredes. Termine no ponto onde começou.
         2. Passe à divisão seguinte pela porta, com a câmara destapada, e repita.
         3. Se aparecer "Zona já captada", avance: a app não grava repassagens (é isso que evita paredes duplicadas).

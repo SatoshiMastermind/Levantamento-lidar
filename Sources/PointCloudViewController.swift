@@ -333,7 +333,8 @@ final class PointCloudViewController: UIViewController {
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             config.frameSemantics.insert(.sceneDepth)
         }
-        config.worldAlignment = .gravity
+        // Bússola do iPhone: o eixo -Z do mundo aponta para o norte (a planta sai com a seta do norte).
+        config.worldAlignment = .gravityAndHeading
         config.planeDetection = [.horizontal, .vertical]
         arView.session.run(config, options: [.resetTracking, .removeExistingAnchors])
     }
@@ -633,7 +634,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v2.7, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v2.8, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
@@ -645,6 +646,7 @@ final class PointCloudViewController: UIViewController {
             Fotografias de referencia: \(cloud.stats.photos)
             Malha LiDAR: \(meshes.count) blocos
             Coordenadas em metros, eixo Y vertical (gravidade).
+            norte.json: direcao do norte na planta (bussola do iPhone, precisao tipica +-10 graus, a confirmar).
             nuvem_3D.html: visualizador 3D com medicao (abre no browser, sem internet).
             nuvem_CAD.las: para ZWCAD/AutoCAD (Inserir > Nuvem de pontos). Metros, Z para cima, chao em Z=0, paredes alinhadas com X/Y.
             \(notes.joined(separator: "\n"))

@@ -420,6 +420,14 @@ final class AnchoredCloud {
             a += 0.25
         }
         let t = bestAng * .pi / 180, c = cos(t), sn = sin(t)
+        // Norte (mundo -Z, alinhamento gravityAndHeading) no referencial da planta: (-sin, cos)
+        let nx = -Double(sn), ny = Double(c)
+        var az = atan2(nx, ny) * 180 / .pi; if az < 0 { az += 360 }
+        let norte: [String: Any] = ["norte_planta_xy": [nx, ny], "angulo_desde_eixo_Y_graus": az,
+                                    "nota": "Seta do norte no referencial do nuvem_CAD.las / DXF. Bússola do iPhone: confirmar no local."]
+        if let nd = try? JSONSerialization.data(withJSONObject: norte, options: [.prettyPrinted]) {
+            try? nd.write(to: url.deletingLastPathComponent().appendingPathComponent("norte.json"))
+        }
         var out = [SIMD3<Double>](); out.reserveCapacity(pts.count)
         var mn = SIMD3<Double>(repeating: .greatestFiniteMagnitude), mx = SIMD3<Double>(repeating: -.greatestFiniteMagnitude)
         for p in pts {
