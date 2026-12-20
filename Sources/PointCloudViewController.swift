@@ -207,7 +207,7 @@ final class PointCloudViewController: UIViewController {
         let heights: (String, @escaping () -> Void) -> Void = { [weak self] cat, done in
             guard let self else { return }
             func verga() {
-                self.pick("Altura — VERGA", "Aponte a mira à parte de cima do vão (verga) e toque em Marcar.", ["Marcar", "Saltar"]) { op in
+                self.pick("Altura — VERGA", "Aponte a mira à parede logo acima do vão (verga), não ao vidro nem à folha, e toque em Marcar.", ["Marcar", "Saltar"]) { op in
                     if op == "Marcar" {
                         alturas.1 = self.currentDepthPoint()
                         if let p = alturas.1 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemBlue) }
@@ -216,7 +216,7 @@ final class PointCloudViewController: UIViewController {
                 }
             }
             if cat == "janela" {
-                self.pick("Altura — PEITORIL", "Aponte a mira à parte de baixo do vão (peitoril) e toque em Marcar.", ["Marcar", "Saltar"]) { op in
+                self.pick("Altura — PEITORIL", "Aponte a mira ao peitoril (a pedra/parede logo abaixo do vão), não ao vidro, e toque em Marcar. Se a janela vai até ao chão, aponte ao chão junto ao aro.", ["Marcar", "Saltar"]) { op in
                     if op == "Marcar" {
                         alturas.0 = self.currentDepthPoint()
                         if let p = alturas.0 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemBlue) }
@@ -276,12 +276,15 @@ final class PointCloudViewController: UIViewController {
                     switch tipo {
                     case "1 folha", "Sacada": doorSwing("porta", tipo)
                     case "2 folhas":
-                        self?.pick("1/2 — Um lado do vão", "Aponte a mira a uma das ombreiras e toque em Marcar.", ["Marcar"]) { _ in
+                        self?.pick("1/2 — Um lado do vão", "Aponte a mira a uma das ombreiras (parede ou aro, não ao vidro), a meia altura, e toque em Marcar.", ["Marcar"]) { _ in
                             guard let self else { return }
                             jambs.0 = self.currentDepthPoint()
                             if let p = jambs.0 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemGreen) }
-                            self.pick("2/2 — O outro lado", "Aponte à outra ombreira e toque em Marcar.", ["Marcar"]) { _ in
+                            self.pick("2/2 — O outro lado", "Aponte à outra ombreira, à mesma altura, e toque em Marcar.", ["Marcar"]) { _ in
                                 jambs.1 = self.currentDepthPoint()
+                                if let a = jambs.0, let b = jambs.1, abs(a[1] - b[1]) > 0.4 {
+                                    self.showToast("⚠︎ As ombreiras ficaram a alturas diferentes — confirme a largura com o Bosch")
+                                }
                                 if let p = jambs.1 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemRed) }
                                 heights("porta") {
                                     self.pick("As folhas abrem…", nil, ["Para o meu lado", "Para o lado oposto"]) { ab in
