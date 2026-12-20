@@ -190,11 +190,19 @@ final class PointCloudViewController: UIViewController {
                 guard let self else { return }
                 jambs.0 = self.currentDepthPoint()
                 if let p = jambs.0 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemGreen) }
-                self.pick("2/2 — O outro lado", "Aponte à outra ombreira do mesmo vão e toque em Marcar.", ["Marcar"]) { _ in
-                    jambs.1 = self.currentDepthPoint()
-                    if let p = jambs.1 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemRed) }
-                    save(cat, tipo, nil, nil)
+                func segundo(_ aviso: String?) {
+                    self.pick("2/2 — O outro lado", (aviso.map { $0 + "\n\n" } ?? "") + "Mova o telemóvel até a mira estar na OUTRA ombreira do mesmo vão e toque em Marcar.", ["Marcar"]) { _ in
+                        let p2 = self.currentDepthPoint()
+                        if let a = jambs.0, let b = p2, hypot(a[0] - b[0], a[2] - b[2]) < 0.25 {
+                            segundo("⚠︎ Os dois lados ficaram no mesmo sítio.")
+                            return
+                        }
+                        jambs.1 = p2
+                        if let p = p2 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemRed) }
+                        save(cat, tipo, nil, nil)
+                    }
                 }
+                segundo(nil)
             }
         }
         let doorSwing: (String, String) -> Void = { [weak self] cat, tipo in
@@ -202,13 +210,21 @@ final class PointCloudViewController: UIViewController {
                 guard let self else { return }
                 jambs.0 = self.currentDepthPoint()
                 if let p = jambs.0 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemGreen) }
-                self.pick("2/2 — Ombreira do PUXADOR", "Agora aponte à outra ombreira, do lado do puxador, e toque em Marcar.", ["Marcar"]) { _ in
-                    jambs.1 = self.currentDepthPoint()
-                    if let p = jambs.1 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemRed) }
-                    self.pick("A folha abre…", nil, ["Para o meu lado", "Para o lado oposto"]) { ab in
-                        save(cat, tipo, nil, ab == "Para o meu lado" ? "para_mim" : "para_longe")
+                func segundo(_ aviso: String?) {
+                    self.pick("2/2 — Ombreira do PUXADOR", (aviso.map { $0 + "\n\n" } ?? "") + "Mova o telemóvel até a mira estar na outra ombreira, do lado do puxador, e toque em Marcar.", ["Marcar"]) { _ in
+                        let p2 = self.currentDepthPoint()
+                        if let a = jambs.0, let b = p2, hypot(a[0] - b[0], a[2] - b[2]) < 0.25 {
+                            segundo("⚠︎ Os dois lados ficaram no mesmo sítio.")
+                            return
+                        }
+                        jambs.1 = p2
+                        if let p = p2 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemRed) }
+                        self.pick("A folha abre…", nil, ["Para o meu lado", "Para o lado oposto"]) { ab in
+                            save(cat, tipo, nil, ab == "Para o meu lado" ? "para_mim" : "para_longe")
+                        }
                     }
                 }
+                segundo(nil)
             }
         }
         pick("Marcar vão", "A mira deve estar no centro do vão ou do elemento.", ["Porta", "Janela", "Roupeiro embutido", "Outro elemento"]) { [weak self] cat in
@@ -617,7 +633,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v2.5, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v2.6, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
