@@ -649,7 +649,8 @@ final class PointCloudViewController: UIViewController {
                 do {
                     try AnchoredCloud.writeViewer(cad.0, cad.1, template: tpl, titulo: titulo, subtitulo: sub,
                                                   bosch: bosch.isEmpty ? "Sem medidas Bosch." : bosch.joined(separator: " · "),
-                                                  malha: AnchoredCloud.meshForViewer(meshes), to: html)
+                                                  malha: AnchoredCloud.meshForViewer(meshes),
+                                                  medidas: cloud.boschForViewer(handler.marks, anchors: anchors), to: html)
                     files.append(html)
                 } catch { notes.append("Visualizador: \(error.localizedDescription)") }
                 cloud.lastCAD = nil
@@ -691,7 +692,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v3.0, malha no visualizador, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v3.0, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)

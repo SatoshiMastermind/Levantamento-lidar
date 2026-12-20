@@ -429,6 +429,34 @@ final class AnchoredCloud {
         return d.base64EncodedString()
     }
 
+    /// Medidas do Bosch (origem e direção do telemóvel, deriva corrigida) no referencial do LAS, em JSON.
+    func boschForViewer(_ marks: [LaserMark], anchors: [ARAnchor]) -> String {
+        guard let x = Self.lastXform, !marks.isEmpty else { return "[]" }
+        var out: [[String: Any]] = []
+        for m in marks {
+            let c = m.poseColunas
+            guard c.count == 4, c.allSatisfy({ $0.count == 4 }) else { continue }
+            var pose = simd_float4x4(SIMD4<Float>(c[0][0], c[0][1], c[0][2], c[0][3]), SIMD4<Float>(c[1][0], c[1][1], c[1][2], c[1][3]),
+                                     SIMD4<Float>(c[2][0], c[2][1], c[2][2], c[2][3]), SIMD4<Float>(c[3][0], c[3][1], c[3][2], c[3][3]))
+            if let aid = m.anchorId, let kf = keyframes.first(where: { $0.id.uuidString == aid }),
+               let a = anchors.first(where: { $0.identifier == kf.id }) {
+                pose = a.transform * kf.initial.inverse * pose
+            }
+            let o = pose.columns.3, d = -pose.columns.2
+            func plan(_ px: Float, _ pz: Float) -> (Double, Double) {
+                (Double(px * x.c + pz * x.s), Double(-px * x.s + pz * x.c))
+            }
+            let (ou, ov) = plan(o.x, o.z), (du, dv) = plan(d.x, d.z)
+            var e: [String: Any] = ["id": m.id, "m": m.metros, "tipo": m.tipo,
+                                    "o": [ou - x.offX, -ov - x.offY, Double(o.y - x.floor)],
+                                    "d": [du, -dv, Double(d.y)]]
+            if let v = m.vao { e["vao"] = v }
+            out.append(e)
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: out), let str = String(data: data, encoding: .utf8) else { return "[]" }
+        return str
+    }
+
     static func writeLAS(_ voxels: [Int64: Voxel], to url: URL) throws -> ([SIMD3<Float>], [SIMD3<UInt16>]) {
         var pts: [SIMD3<Float>] = []
         var cols: [SIMD3<UInt16>] = []
@@ -536,7 +564,7 @@ final class AnchoredCloud {
 
     /// Visualizador 3D autónomo (HTML com three.js e a nuvem embutidos; abre sem internet, no iPhone ou no PC).
     static func writeViewer(_ pts: [SIMD3<Float>], _ cols: [SIMD3<UInt16>], template: URL,
-                            titulo: String, subtitulo: String, bosch: String, malha: String = "", to url: URL) throws {
+                            titulo: String, subtitulo: String, bosch: String, malha: String = "", medidas: String = "[]", to url: URL) throws {
         guard !pts.isEmpty else { return }
         let maxN = 1_500_000
         var sel: [Int]
@@ -573,6 +601,7 @@ final class AnchoredCloud {
         html = html.replacingOccurrences(of: "%%SUBTITULO%%", with: subtitulo)
         html = html.replacingOccurrences(of: "%%BOSCH%%", with: bosch)
         html = html.replacingOccurrences(of: "%%MALHA%%", with: malha)
+        html = html.replacingOccurrences(of: "%%MEDIDAS%%", with: medidas)
         html = html.replacingOccurrences(of: "%%DADOS%%", with: d.base64EncodedString())
         try html.write(to: url, atomically: true, encoding: .utf8)
     }

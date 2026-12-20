@@ -29,6 +29,8 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 300px;min-height:0}
 #vista.medir{cursor:crosshair}
 #estado{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute);font-size:16px;pointer-events:none}
 #etiquetas{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.etb{position:absolute;transform:translate(-50%,-50%);background:#ffd400;color:#111;font-weight:700;font-size:12px;padding:2px 6px;border-radius:3px;white-space:nowrap;pointer-events:none}
+.bl{display:flex;align-items:center;gap:6px;font-size:13px;margin:3px 0}.bl .d{color:#aaa;font-size:11px}
 .et{position:absolute;transform:translate(-50%,-130%);background:var(--red);color:#fff;font-weight:700;font-size:13px;padding:2px 7px;border-radius:3px;white-space:nowrap}
 aside{background:var(--panel);border-left:1px solid var(--line);padding:14px;overflow:auto;display:flex;flex-direction:column;gap:16px}
 aside h2{margin:0 0 6px;font-size:13px;color:var(--mute);font-weight:600}
@@ -88,7 +90,9 @@ input[type=range]{width:100%;accent-color:var(--red);height:32px}
     <section>
       <h2>Medidas do Bosch nesta captura</h2>
       <div class="nota">%%BOSCH%%</div>
-      <p class="nota">Mede em parede lisa, longe de móveis e aros. Coordenadas iguais às do ficheiro nuvem_CAD.las.</p>
+      <label class="ck" id="lBosch" style="display:none"><input type="checkbox" id="cBosch"> Mostrar nas paredes</label>
+      <div id="listaBosch"></div>
+      <p class="nota">Mede em parede lisa, longe de móveis e aros. Coordenadas iguais às do ficheiro nuvem_CAD.las. Linha cheia: a app encontrou as duas paredes à distância medida. Tracejado: posição aproximada, na direção para onde o telemóvel apontava.</p>
     </section>
   </aside>
 </main>
@@ -1148,6 +1152,7 @@ input[type=range]{width:100%;accent-color:var(--red);height:32px}
 </script>
 <script>const DADOS="%%DADOS%%";</script>
 <script>const MALHA="%%MALHA%%";</script>
+<script>const MEDIDAS_BOSCH=%%MEDIDAS%%;</script>
 <script>
 {
 const SEGS=[];
@@ -1314,9 +1319,54 @@ function etiquetas(){
   for(const el of etq.children){const m=medidas[+el.dataset.i]; v3.copy(m.a).add(m.b).multiplyScalar(0.5).project(cam);
     el.style.display=v3.z>1?'none':''; el.style.left=((v3.x+1)/2*w)+'px'; el.style.top=((1-v3.y)/2*h)+'px';}
 }
-function loop(){requestAnimationFrame(loop);ctl.update();renderer.render(scene,cam);etiquetas();}
+// ---- medidas do Bosch nas paredes
+const grpB=new THREE.Group(); scene.add(grpB); const bosch=[]; let etqB=null;
+function prepararBosch(){
+  const L=(typeof MEDIDAS_BOSCH==='object'&&MEDIDAS_BOSCH)?MEDIDAS_BOSCH:[]; if(!L.length)return;
+  etqB=document.createElement('div'); etqB.style.cssText='position:absolute;inset:0;pointer-events:none'; etq.parentNode.appendChild(etqB);
+    for(const m of L){
+    const o=new THREE.Vector3(m.o[0],m.o[2],-m.o[1]); let d=new THREE.Vector3(m.d[0],m.d[2],-m.d[1]);
+    const vert=Math.abs(d.y)/d.length()>0.85; if(vert)d.set(0,Math.sign(d.y),0); else d.y=0; d.normalize();
+    // percorrer a linha do telemóvel nos dois sentidos e encontrar as faces livres das superfícies
+    const ts=[],h=[]; for(let t=-9;t<=9;t+=0.01){ts.push(t);h.push(vizinhos(o.clone().addScaledVector(d,t),0.025).length>0);}
+    const ent=[],sai=[]; for(let i=1;i<ts.length;i++){if(h[i]&&!h[i-1])ent.push(ts[i]); if(!h[i]&&h[i-1])sai.push(ts[i-1]);}
+    let best=null;   // par de faces cuja distância bate com o Bosch e que contém o telemóvel
+    for(const a of sai)for(const b of ent){ if(b<=a||!(a<0.3&&b>-0.3))continue; const e=Math.abs(b-a-m.m);
+      if(e<0.05){const sc=e+0.01*Math.min(Math.abs(a),Math.abs(b)); if(!best||sc<best.sc)best={sc,a,b};}}
+    let ta,tb_,conf=false;
+    if(best){ta=best.a;tb_=best.b;conf=true;}
+    else{ const a0=sai.filter(x=>x<0).pop(), b0=ent.find(x=>x>0);
+      if(a0!=null&&b0!=null){const c=(a0+b0)/2; ta=c-m.m/2; tb_=c+m.m/2;} else {ta=0; tb_=m.m;} }
+    const ini=o.clone().addScaledVector(d,ta), fim=o.clone().addScaledVector(d,tb_);
+    const g=new THREE.Group();
+    const lg=new THREE.BufferGeometry().setFromPoints([ini,fim]);
+    const ln=new THREE.Line(lg,conf?new THREE.LineBasicMaterial({color:0xffd400}):new THREE.LineDashedMaterial({color:0xffd400,dashSize:0.08,gapSize:0.06}));
+    if(!conf)ln.computeLineDistances(); g.add(ln);
+    for(const p of [ini,fim]){const s=new THREE.Mesh(new THREE.SphereGeometry(0.035,12,8),new THREE.MeshBasicMaterial({color:0xffd400}));s.position.copy(p);g.add(s);}
+    g.visible=false; grpB.add(g);
+    const el=document.createElement('div'); el.className='etb'; el.textContent=m.id+'  '+fmt(m.m)+(conf?'':' ?'); el.style.display='none'; etqB.appendChild(el);
+    bosch.push({m,g,el,meio:ini.clone().add(fim).multiplyScalar(0.5),conf,dif:conf?(best.b-best.a-m.m):null,vert});
+  }
+  $('lBosch').style.display='';
+  $('listaBosch').innerHTML=bosch.map((b,i)=>{
+    const tipo=b.m.tipo==='largura_vao'?'largura '+(b.m.vao||''):b.m.tipo==='ponta_parede_A'?'ponta A':b.m.tipo==='ponta_parede_B'?'ponta B':'';
+    const lid=b.conf?`✓ paredes encontradas · LiDAR ${(b.dif>=0?'+':'')+(b.dif*100).toFixed(1).replace('.',',')} cm`:'posição aproximada (tracejado)';
+    return `<label class="bl"><input type="checkbox" data-i="${i}" checked><b>${b.m.id}</b> ${fmt(b.m.m)} m <span class="d">${tipo} · ${lid}</span></label>`;}).join('');
+  $('listaBosch').querySelectorAll('input').forEach(c=>c.addEventListener('change',atualizarBosch));
+  $('cBosch').addEventListener('change',atualizarBosch);
+}
+function atualizarBosch(){
+  const on=$('cBosch').checked;
+  $('listaBosch').querySelectorAll('input').forEach(c=>{const b=bosch[+c.dataset.i]; const v=on&&c.checked; b.g.visible=v; b.el.style.display=v?'':'none';});
+}
+function etiquetasB(){
+  if(!etqB)return; const w=vista.clientWidth,h=vista.clientHeight;
+  for(const b of bosch){ if(!b.g.visible)continue; v3.copy(b.meio).project(cam);
+    b.el.style.visibility=v3.z>1?'hidden':''; b.el.style.left=((v3.x+1)/2*w)+'px'; b.el.style.top=((1-v3.y)/2*h)+'px';}
+}
+function loop(){requestAnimationFrame(loop);ctl.update();renderer.render(scene,cam);etiquetas();etiquetasB();}
 resize(); setVista('persp'); loop();
-carregar().then(()=>{try{carregarMalha();}catch(e){$('lMalha').style.display='none';}}).catch(e=>{estado.textContent='Não foi possível carregar a nuvem de pontos ('+e.message+').';});
+carregar().then(()=>{try{carregarMalha();}catch(e){$('lMalha').style.display='none';} try{prepararBosch();}catch(e){console.log(e);}}).catch(e=>{estado.textContent='Não foi possível carregar a nuvem de pontos ('+e.message+').';});
 }
 </script>
 </body>
