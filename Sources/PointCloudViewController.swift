@@ -34,6 +34,9 @@ final class PointCloudViewController: UIViewController {
     private var proximaPonta = "A"
     private var vaoCount = 0
     private var vaoArmado: String?
+    private var boschCount = 0
+    private var vaosLidar: [(id: String, desc: String, w: Double)] = []
+    private var vaosLigados: Set<String> = []
     private let widthButton = UIButton(type: .system)
     private let coverButton = UIButton(type: .system)
 
@@ -107,13 +110,16 @@ final class PointCloudViewController: UIViewController {
             var tipo = "livre"
             var vao: String? = nil
             if let a = self.vaoArmado {
-                tipo = "largura_vao"; vao = a; self.vaoArmado = nil; self.widthButton.isHidden = true
+                tipo = "largura_vao"; vao = a; self.vaosLigados.insert(a); self.vaoArmado = nil; self.widthButton.isHidden = true
             } else if self.modoPontas {
                 tipo = "ponta_parede_" + self.proximaPonta
                 self.proximaPonta = self.proximaPonta == "A" ? "B" : "A"
                 self.refreshModeButton()
             }
+            self.boschCount += 1
+            let mid = "M\(self.boschCount)"
             self.queue.async { handler.addLaser(m, tipo: tipo, vao: vao) }
+            if tipo == "livre" { self.perguntarMedida(mid, m) }
         }
         refreshLaserButton()
     }
@@ -170,9 +176,17 @@ final class PointCloudViewController: UIViewController {
             v.ombreiraPonto = jambs.1
             v.peitorilPonto = alturas.0
             v.vergaPonto = alturas.1
+            var an: [String: String] = ["pose": self.ancorarPose(t)]
+            if let id = self.ancorar(ponto) { an["ponto"] = id }
+            if let id = self.ancorar(jambs.0) { an["dobradica"] = id }
+            if let id = self.ancorar(jambs.1) { an["ombreira"] = id }
+            if let id = self.ancorar(alturas.0) { an["peitoril"] = id }
+            if let id = self.ancorar(alturas.1) { an["verga"] = id }
+            v.ancoras = an
             if let a = jambs.0, let b = jambs.1 {
                 let dx = a[0] - b[0], dz = a[2] - b[2]
                 v.larguraLiDAR = Double((dx * dx + dz * dz).squareRoot())
+                self.vaosLidar.append((id, "\(cat) \(tipo.lowercased())", v.larguraLiDAR ?? 0))
             }
             self.queue.async { handler.addVao(v, image: image) }
             if let p { self.addMarker(SIMD3<Float>(p.x, p.y, p.z)) }
@@ -328,6 +342,65 @@ final class PointCloudViewController: UIViewController {
         let xn = (u - K[2][0]) / K[0][0], yn = (v - K[2][1]) / K[1][1]
         let pc = SIMD4<Float>(xn * d, -yn * d, -d, 1)
         return frame.camera.transform * pc
+    }
+
+    /// Âncora ARKit num ponto: no fim dá a posição já corrigida (deriva e bússola).
+    private func ancorar(_ p: [Float]?) -> String? {
+        guard let p else { return nil }
+        var t = matrix_identity_float4x4; t.columns.3 = SIMD4<Float>(p[0], p[1], p[2], 1)
+        let a = ARAnchor(name: "ponto", transform: t)
+        arView.session.add(anchor: a)
+        return a.identifier.uuidString
+    }
+
+    private func ancorarPose(_ t: simd_float4x4) -> String {
+        let a = ARAnchor(name: "pose", transform: t)
+        arView.session.add(anchor: a)
+        return a.identifier.uuidString
+    }
+
+    /// Depois de uma medida livre: associar a um vão (se a largura bate) ou marcar as pontas na nuvem.
+    private func perguntarMedida(_ id: String, _ m: Double) {
+        guard presentedViewController == nil, let handler else { return }
+        let txt = String(format: "%.3f", m).replacingOccurrences(of: ".", with: ",")
+        let marcar: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.pick("\(id) — 1/2: onde ENCOSTOU o Bosch", "Aponte a mira ao ponto de onde mediu (traseira do Bosch) e toque em Marcar.", ["Marcar", "Saltar"]) { op in
+                guard op == "Marcar" else { return }
+                let a = self.currentDepthPoint()
+                if let p = a { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemYellow) }
+                self.pick("\(id) — 2/2: onde BATEU o laser", "Aponte a mira ao ponto vermelho do laser e toque em Marcar.", ["Marcar", "Saltar"]) { op2 in
+                    let b = op2 == "Marcar" ? self.currentDepthPoint() : nil
+                    if let p = b { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemYellow) }
+                    let ia = self.ancorar(a), ib = self.ancorar(b)
+                    self.queue.async {
+                        handler.editMark(id) { mk in
+                            mk.pontaA = a; mk.pontaB = b
+                            var an = mk.ancoras ?? [:]; if let ia { an["A"] = ia }; if let ib { an["B"] = ib }; mk.ancoras = an
+                        }
+                    }
+                    if let a, let b {
+                        let d = simd_distance(SIMD3<Float>(a[0], a[1], a[2]), SIMD3<Float>(b[0], b[1], b[2]))
+                        self.showToast("\(id): Bosch \(txt) · LiDAR " + String(format: "%.3f", d).replacingOccurrences(of: ".", with: ","))
+                    }
+                }
+            }
+        }
+        if let c = vaosLidar.filter({ abs($0.w - m) <= 0.06 && !vaosLigados.contains($0.id) }).min(by: { abs($0.w - m) < abs($1.w - m) }) {
+            let w = String(format: "%.3f", c.w).replacingOccurrences(of: ".", with: ",")
+            pick("\(id) = \(txt) m", "É a largura de \(c.id) (\(c.desc), LiDAR \(w) m)?", ["Sim, é a largura de \(c.id)", "Não — marcar as pontas", "Saltar"]) { [weak self] op in
+                guard let self else { return }
+                if op.hasPrefix("Sim") {
+                    self.vaosLigados.insert(c.id)
+                    self.queue.async { handler.editMark(id) { mk in mk.tipo = "largura_vao"; mk.vao = c.id } }
+                    self.showToast("\(id) associada a \(c.id)")
+                } else if op.hasPrefix("Não") { marcar() }
+            }
+        } else {
+            pick("\(id) = \(txt) m", "Marcar na nuvem onde foi tirada esta medida? Fica visível nas paredes do visualizador 3D.", ["Marcar as pontas", "Saltar"]) { op in
+                if op == "Marcar as pontas" { marcar() }
+            }
+        }
     }
 
     private func currentDepthPoint() -> [Float]? {
@@ -628,6 +701,7 @@ final class PointCloudViewController: UIViewController {
 
         queue.async {
             handler.capturing = false
+            handler.applyFinalAnchors(anchors)
             let cloud = handler.cloud
             var files: [URL] = []
             var notes: [String] = []
@@ -692,7 +766,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v3.0, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v3.1, pontos ancorados, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
@@ -700,7 +774,7 @@ final class PointCloudViewController: UIViewController {
             Leituras ignoradas por repassagem: \(cloud.stats.skippedFrames)
             Ancoras (keyframes): \(cloud.stats.keyframes)
             Volta fechada no ponto inicial: \(loopClosed ? "sim" : "nao")
-            Correcao de deriva media / maxima: \(report.map { "\($0.correcaoMediaCm) / \($0.correcaoMaximaCm) cm" } ?? "-")
+            Deslocacao das ancoras media / maxima: \(report.map { "\($0.correcaoMediaCm) / \($0.correcaoMaximaCm) cm" } ?? "-") (inclui a reorientacao pela bussola, que roda o referencial todo: valores grandes aqui nao sao erro da nuvem)
             Fotografias de referencia: \(cloud.stats.photos)
             Malha LiDAR: \(meshes.count) blocos
             Coordenadas em metros, eixo Y vertical (gravidade).
@@ -714,7 +788,7 @@ final class PointCloudViewController: UIViewController {
             files.append(infoURL)
 
             let zip = try? SurveyFolders.zip(folder)
-            let summary = "\(formatCount(cloud.stats.points)) pontos • deriva corrigida até \(report.map { "\($0.correcaoMaximaCm) cm" } ?? "-")"
+            let summary = "\(formatCount(cloud.stats.points)) pontos • âncoras ajustadas"
             let result = ExportResult(folder: folder, files: files, zip: zip, summary: summary)
 
             DispatchQueue.main.async { [weak self] in

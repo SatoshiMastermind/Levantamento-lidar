@@ -437,7 +437,7 @@ final class AnchoredCloud {
             guard c.count == 4, c.allSatisfy({ $0.count == 4 }) else { continue }
             var pose = simd_float4x4(SIMD4<Float>(c[0][0], c[0][1], c[0][2], c[0][3]), SIMD4<Float>(c[1][0], c[1][1], c[1][2], c[1][3]),
                                      SIMD4<Float>(c[2][0], c[2][1], c[2][2], c[2][3]), SIMD4<Float>(c[3][0], c[3][1], c[3][2], c[3][3]))
-            if let aid = m.anchorId, let kf = keyframes.first(where: { $0.id.uuidString == aid }),
+            if m.corrigido != true, let aid = m.anchorId, let kf = keyframes.first(where: { $0.id.uuidString == aid }),
                let a = anchors.first(where: { $0.identifier == kf.id }) {
                 pose = a.transform * kf.initial.inverse * pose
             }
@@ -450,6 +450,11 @@ final class AnchoredCloud {
                                     "o": [ou - x.offX, -ov - x.offY, Double(o.y - x.floor)],
                                     "d": [du, -dv, Double(d.y)]]
             if let v = m.vao { e["vao"] = v }
+            if let a = m.pontaA, let b = m.pontaB {
+                let (au, av) = plan(a[0], a[2]), (bu, bv) = plan(b[0], b[2])
+                e["a"] = [au - x.offX, -av - x.offY, Double(a[1] - x.floor)]
+                e["b"] = [bu - x.offX, -bv - x.offY, Double(b[1] - x.floor)]
+            }
             out.append(e)
         }
         guard let data = try? JSONSerialization.data(withJSONObject: out), let str = String(data: data, encoding: .utf8) else { return "[]" }
@@ -654,6 +659,13 @@ struct LaserMark: Codable {
     var tipo: String = "livre"
     /// Vão a que a medida pertence (quando tipo = largura_vao)
     var vao: String? = nil
+    /// Pontas da medida marcadas com a mira (onde encostou o Bosch / onde bateu o laser)
+    var pontaA: [Float]? = nil
+    var pontaB: [Float]? = nil
+    /// Âncoras ARKit próprias (pose, A, B): no fim as coordenadas são substituídas pelas finais
+    var ancoras: [String: String]? = nil
+    /// true = coordenadas já no referencial final da nuvem (não aplicar correção por keyframe)
+    var corrigido: Bool? = nil
 }
 
 /// Vão ou elemento marcado durante a captura (porta, janela, roupeiro, lareira, escada…).
@@ -672,6 +684,8 @@ struct VaoMark: Codable {
     var dobradicaPonto: [Float]? = nil     // ombreira do lado das dobradiças (mundo, m)
     var ombreiraPonto: [Float]? = nil      // ombreira do lado do puxador (mundo, m)
     var larguraLiDAR: Double? = nil        // distância entre as duas ombreiras
+    var ancoras: [String: String]? = nil   // âncora própria de cada ponto (ponto, dobradica, ombreira, peitoril, verga, pose)
+    var corrigido: Bool? = nil             // true = pontos já no referencial final da nuvem
     var peitorilPonto: [Float]? = nil      // parte de baixo do vão (janelas)
     var vergaPonto: [Float]? = nil         // parte de cima do vão (verga)
 }
@@ -688,6 +702,47 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
 
     /// Chamar na fila do delegate: a medida é gravada com o próximo frame.
     func addLaser(_ m: Double, tipo: String = "livre", vao: String? = nil) { pendingMarks.append((m, tipo, vao)) }
+
+    private var pendingEdits: [String: [(inout LaserMark) -> Void]] = [:]
+
+    /// Altera uma medida (associar a um vão, pontas marcadas). Se ainda não foi gravada, aplica quando for.
+    func editMark(_ id: String, _ f: @escaping (inout LaserMark) -> Void) {
+        if let i = marks.firstIndex(where: { $0.id == id }) { f(&marks[i]); linkVao(marks[i]) }
+        else { pendingEdits[id, default: []].append(f) }
+    }
+
+    private func linkVao(_ m: LaserMark) {
+        if m.tipo == "largura_vao", let vao = m.vao, let i = vaos.firstIndex(where: { $0.id == vao }) { vaos[i].larguraBosch = m.metros }
+    }
+
+    /// No fim: substitui os pontos e poses pelas posições finais das respetivas âncoras (deriva e bússola corrigidas).
+    func applyFinalAnchors(_ anchors: [ARAnchor]) {
+        var T: [String: simd_float4x4] = [:]
+        for a in anchors { T[a.identifier.uuidString] = a.transform }
+        func pos(_ id: String?) -> [Float]? { id.flatMap { T[$0] }.map { [$0.columns.3.x, $0.columns.3.y, $0.columns.3.z] } }
+        func cols(_ t: simd_float4x4) -> [[Float]] { [t.columns.0, t.columns.1, t.columns.2, t.columns.3].map { [$0.x, $0.y, $0.z, $0.w] } }
+        for i in marks.indices {
+            guard let an = marks[i].ancoras, let pid = an["pose"], let tp = T[pid] else { continue }
+            marks[i].poseColunas = cols(tp)
+            if let p = pos(an["A"]) { marks[i].pontaA = p }
+            if let p = pos(an["B"]) { marks[i].pontaB = p }
+            marks[i].corrigido = true
+        }
+        for i in vaos.indices {
+            guard let an = vaos[i].ancoras else { continue }
+            var ok = false
+            if let p = pos(an["ponto"]) { vaos[i].ponto = p; ok = true }
+            if let p = pos(an["dobradica"]) { vaos[i].dobradicaPonto = p; ok = true }
+            if let p = pos(an["ombreira"]) { vaos[i].ombreiraPonto = p; ok = true }
+            if let p = pos(an["peitoril"]) { vaos[i].peitorilPonto = p; ok = true }
+            if let p = pos(an["verga"]) { vaos[i].vergaPonto = p; ok = true }
+            if let pid = an["pose"], let tp = T[pid] { vaos[i].poseColunas = cols(tp) }
+            if let a = vaos[i].dobradicaPonto, let b = vaos[i].ombreiraPonto {
+                vaos[i].larguraLiDAR = Double(hypot(a[0] - b[0], a[2] - b[2]))
+            }
+            if ok { vaos[i].corrigido = true }
+        }
+    }
 
     /// Chamar na fila do delegate. Grava a foto do momento da marcação.
     func addVao(_ v: VaoMark, image: CVPixelBuffer) {
@@ -715,10 +770,15 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
                                                 options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.8]) {
                 try? data.write(to: folder.appendingPathComponent(name))
             }
-            let mark = LaserMark(id: id, metros: v, timestamp: frame.timestamp, foto: name, poseColunas: pose,
+            var mark = LaserMark(id: id, metros: v, timestamp: frame.timestamp, foto: name, poseColunas: pose,
                                  anchorId: cloud.currentKeyframeId?.uuidString, tipo: tipo, vao: vao)
-            if let vao, let i = vaos.firstIndex(where: { $0.id == vao }) { vaos[i].larguraBosch = v }
+            let a = ARAnchor(name: "medida_\(id)", transform: t)
+            session?.add(anchor: a)
+            mark.ancoras = ["pose": a.identifier.uuidString]
+            for e in pendingEdits[id] ?? [] { e(&mark) }
+            pendingEdits[id] = nil
             marks.append(mark)
+            linkVao(mark)
             onMarkSaved?(mark)
         }
     }

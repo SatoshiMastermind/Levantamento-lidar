@@ -92,7 +92,7 @@ input[type=range]{width:100%;accent-color:var(--red);height:32px}
       <div class="nota">%%BOSCH%%</div>
       <label class="ck" id="lBosch" style="display:none"><input type="checkbox" id="cBosch"> Mostrar nas paredes</label>
       <div id="listaBosch"></div>
-      <p class="nota">Mede em parede lisa, longe de móveis e aros. Coordenadas iguais às do ficheiro nuvem_CAD.las. Linha cheia: a app encontrou as duas paredes à distância medida. Tracejado: posição aproximada, na direção para onde o telemóvel apontava.</p>
+      <p class="nota">Mede em parede lisa, longe de móveis e aros. Coordenadas iguais às do ficheiro nuvem_CAD.las. Linha cheia: pontas marcadas na captura, ou a app encontrou as duas paredes à distância medida. Tracejado: posição aproximada, na direção para onde o telemóvel apontava.</p>
     </section>
   </aside>
 </main>
@@ -1337,7 +1337,8 @@ function prepararBosch(){
     if(best){ta=best.a;tb_=best.b;conf=true;}
     else{ const a0=sai.filter(x=>x<0).pop(), b0=ent.find(x=>x>0);
       if(a0!=null&&b0!=null){const c=(a0+b0)/2; ta=c-m.m/2; tb_=c+m.m/2;} else {ta=0; tb_=m.m;} }
-    const ini=o.clone().addScaledVector(d,ta), fim=o.clone().addScaledVector(d,tb_);
+    let ini=o.clone().addScaledVector(d,ta), fim=o.clone().addScaledVector(d,tb_); let dif=conf?(best.b-best.a-m.m):null, marc=false;
+    if(m.a&&m.b){ ini=new THREE.Vector3(m.a[0],m.a[2],-m.a[1]); fim=new THREE.Vector3(m.b[0],m.b[2],-m.b[1]); conf=true; marc=true; dif=ini.distanceTo(fim)-m.m; }
     const g=new THREE.Group();
     const lg=new THREE.BufferGeometry().setFromPoints([ini,fim]);
     const ln=new THREE.Line(lg,conf?new THREE.LineBasicMaterial({color:0xffd400}):new THREE.LineDashedMaterial({color:0xffd400,dashSize:0.08,gapSize:0.06}));
@@ -1345,12 +1346,12 @@ function prepararBosch(){
     for(const p of [ini,fim]){const s=new THREE.Mesh(new THREE.SphereGeometry(0.035,12,8),new THREE.MeshBasicMaterial({color:0xffd400}));s.position.copy(p);g.add(s);}
     g.visible=false; grpB.add(g);
     const el=document.createElement('div'); el.className='etb'; el.textContent=m.id+'  '+fmt(m.m)+(conf?'':' ?'); el.style.display='none'; etqB.appendChild(el);
-    bosch.push({m,g,el,meio:ini.clone().add(fim).multiplyScalar(0.5),conf,dif:conf?(best.b-best.a-m.m):null,vert});
+    bosch.push({m,g,el,meio:ini.clone().add(fim).multiplyScalar(0.5),conf,dif,vert,marc});
   }
   $('lBosch').style.display='';
   $('listaBosch').innerHTML=bosch.map((b,i)=>{
     const tipo=b.m.tipo==='largura_vao'?'largura '+(b.m.vao||''):b.m.tipo==='ponta_parede_A'?'ponta A':b.m.tipo==='ponta_parede_B'?'ponta B':'';
-    const lid=b.conf?`✓ paredes encontradas · LiDAR ${(b.dif>=0?'+':'')+(b.dif*100).toFixed(1).replace('.',',')} cm`:'posição aproximada (tracejado)';
+    const lid=b.conf?`${b.marc?'✓ pontas marcadas na captura':'✓ paredes encontradas'} · LiDAR ${(b.dif>=0?'+':'')+(b.dif*100).toFixed(1).replace('.',',')} cm`:'posição aproximada (tracejado)';
     return `<label class="bl"><input type="checkbox" data-i="${i}" checked><b>${b.m.id}</b> ${fmt(b.m.m)} m <span class="d">${tipo} · ${lid}</span></label>`;}).join('');
   $('listaBosch').querySelectorAll('input').forEach(c=>c.addEventListener('change',atualizarBosch));
   $('cBosch').addEventListener('change',atualizarBosch);
