@@ -365,6 +365,70 @@ final class AnchoredCloud {
     /// Nuvem para CAD (ZWCAD/AutoCAD): LAS 1.2 formato 2 (XYZ + RGB), metros, Z para cima,
     /// chão em Z = 0 e paredes dominantes alinhadas com os eixos X/Y (planta não espelhada).
     @discardableResult
+    /// Transformação usada no último nuvem_CAD.las (para pôr a malha nas mesmas coordenadas).
+    static var lastXform: (c: Float, s: Float, floor: Float, offX: Double, offY: Double)?
+
+    /// Malha ARKit em binário para o visualizador (mesmas coordenadas do LAS).
+    static func meshForViewer(_ anchors: [ARMeshAnchor]) -> String {
+        guard let x = lastXform, !anchors.isEmpty else { return "" }
+        var V: [SIMD3<Float>] = []; var C: [UInt8] = []
+        var Fm: [UInt32] = [], Ft: [UInt32] = []
+        for a in anchors {
+            let g = a.geometry, vs = g.vertices, fs = g.faces
+            let base = UInt32(V.count)
+            let vb = vs.buffer.contents()
+            for i in 0..<vs.count {
+                let p = vb.advanced(by: vs.offset + i * vs.stride).assumingMemoryBound(to: Float.self)
+                let w = a.transform * SIMD4<Float>(p[0], p[1], p[2], 1)
+                let u = Double(w.x * x.c + w.z * x.s), v = Double(-w.x * x.s + w.z * x.c)
+                V.append(SIMD3<Float>(Float(u - x.offX), Float(-v - x.offY), w.y - x.floor))
+                C.append(contentsOf: [170, 170, 170])
+            }
+            let fb = fs.buffer.contents()
+            let cls = g.classification
+            for k in 0..<fs.count {
+                var ids = [UInt32](repeating: 0, count: 3)
+                for j in 0..<3 {
+                    let off = (k * 3 + j) * fs.bytesPerIndex
+                    ids[j] = fs.bytesPerIndex == 4 ? fb.load(fromByteOffset: off, as: UInt32.self)
+                                                   : UInt32(fb.load(fromByteOffset: off, as: UInt16.self))
+                }
+                var c: UInt8 = 0
+                if let cls, k < cls.count {
+                    c = cls.buffer.contents().load(fromByteOffset: cls.offset + k * cls.stride, as: UInt8.self)
+                }
+                let rgb: [UInt8]
+                switch ARMeshClassification(rawValue: Int(c)) {
+                case .wall: rgb = [232, 225, 212]
+                case .floor: rgb = [196, 160, 120]
+                case .ceiling: rgb = [240, 240, 236]
+                case .door: rgb = [120, 150, 200]
+                case .window: rgb = [150, 200, 230]
+                default: rgb = [170, 170, 170]
+                }
+                for j in 0..<3 {
+                    let vi = Int(base + ids[j]) * 3
+                    C[vi] = rgb[0]; C[vi + 1] = rgb[1]; C[vi + 2] = rgb[2]
+                }
+                if ARMeshClassification(rawValue: Int(c)) == .ceiling { Ft += ids.map { $0 + base } }
+                else { Fm += ids.map { $0 + base } }
+            }
+        }
+        guard !V.isEmpty else { return "" }
+        var mn = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+        for p in V { mn = simd_min(mn, p) }
+        var d = Data(); d.reserveCapacity(24 + V.count * 9 + (Fm.count + Ft.count) * 4 + 8)
+        func i32(_ v: Int32) { var y = v.littleEndian; withUnsafeBytes(of: &y) { d.append(contentsOf: $0) } }
+        func f32(_ v: Float) { var y = v; withUnsafeBytes(of: &y) { d.append(contentsOf: $0) } }
+        func u16(_ v: Float) { var y = UInt16(max(0, min(65535, (v * 1000).rounded()))).littleEndian; withUnsafeBytes(of: &y) { d.append(contentsOf: $0) } }
+        func pad() { while d.count % 4 != 0 { d.append(0) } }
+        i32(Int32(V.count)); i32(Int32(Fm.count / 3)); i32(Int32(Ft.count / 3)); f32(mn.x); f32(mn.z); f32(mn.y)
+        for p in V { let q = p - mn; u16(q.x); u16(q.z); u16(q.y) }
+        pad(); d.append(contentsOf: C); pad()
+        for i in Fm + Ft { var y = i.littleEndian; withUnsafeBytes(of: &y) { d.append(contentsOf: $0) } }
+        return d.base64EncodedString()
+    }
+
     static func writeLAS(_ voxels: [Int64: Voxel], to url: URL) throws -> ([SIMD3<Float>], [SIMD3<UInt16>]) {
         var pts: [SIMD3<Float>] = []
         var cols: [SIMD3<UInt16>] = []
@@ -436,6 +500,7 @@ final class AnchoredCloud {
             out.append(q); mn = simd_min(mn, q); mx = simd_max(mx, q)
         }
         let offX = (mn.x * 1000).rounded(.down) / 1000, offY = (mn.y * 1000).rounded(.down) / 1000
+        lastXform = (c, sn, floor, offX, offY)
         mx.x -= offX; mx.y -= offY; mn.x -= offX; mn.y -= offY
         var hd = Data()
         func u8(_ x: UInt8) { hd.append(x) }
@@ -471,7 +536,7 @@ final class AnchoredCloud {
 
     /// Visualizador 3D autónomo (HTML com three.js e a nuvem embutidos; abre sem internet, no iPhone ou no PC).
     static func writeViewer(_ pts: [SIMD3<Float>], _ cols: [SIMD3<UInt16>], template: URL,
-                            titulo: String, subtitulo: String, bosch: String, to url: URL) throws {
+                            titulo: String, subtitulo: String, bosch: String, malha: String = "", to url: URL) throws {
         guard !pts.isEmpty else { return }
         let maxN = 1_500_000
         var sel: [Int]
@@ -507,6 +572,7 @@ final class AnchoredCloud {
         html = html.replacingOccurrences(of: "%%TITULO%%", with: titulo)
         html = html.replacingOccurrences(of: "%%SUBTITULO%%", with: subtitulo)
         html = html.replacingOccurrences(of: "%%BOSCH%%", with: bosch)
+        html = html.replacingOccurrences(of: "%%MALHA%%", with: malha)
         html = html.replacingOccurrences(of: "%%DADOS%%", with: d.base64EncodedString())
         try html.write(to: url, atomically: true, encoding: .utf8)
     }

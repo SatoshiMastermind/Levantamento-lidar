@@ -71,6 +71,8 @@ input[type=range]{width:100%;accent-color:var(--red);height:32px}
     </section>
     <section>
       <h2>Mostrar</h2>
+      <label class="ck"><input type="checkbox" id="cNuvem" checked> Nuvem de pontos</label>
+      <label class="ck" id="lMalha"><input type="checkbox" id="cMalha"> Malha (superfícies fechadas)</label>
       <label class="ck"><input type="checkbox" id="cTeto"> Teto</label>
       
       <div class="row"><span>Corte em altura</span><b id="vCorte">4,00 m</b></div>
@@ -1145,6 +1147,7 @@ input[type=range]{width:100%;accent-color:var(--red);height:32px}
 } )();
 </script>
 <script>const DADOS="%%DADOS%%";</script>
+<script>const MALHA="%%MALHA%%";</script>
 <script>
 {
 const SEGS=[];
@@ -1186,7 +1189,25 @@ function setVista(v){
   ctl.update();
 }
 $('vistas').addEventListener('click',e=>{const v=e.target.dataset?.v;if(v)setVista(v);});
-$('cTeto').addEventListener('change',e=>{if(teto)teto.visible=e.target.checked;});
+$('cTeto').addEventListener('change',e=>{if(teto)teto.visible=e.target.checked&&$('cNuvem').checked;if(malhaTeto)malhaTeto.visible=e.target.checked&&$('cMalha').checked;});
+$('cNuvem').addEventListener('change',e=>{if(nuvem)nuvem.visible=e.target.checked;if(teto)teto.visible=e.target.checked&&$('cTeto').checked;});
+$('cMalha').addEventListener('change',e=>{if(malha)malha.visible=e.target.checked;if(malhaTeto)malhaTeto.visible=e.target.checked&&$('cTeto').checked;});
+let malha=null,malhaTeto=null;
+scene.add(new THREE.HemisphereLight(0xffffff,0x444444,0.9)); const sol=new THREE.DirectionalLight(0xffffff,0.6); sol.position.set(3,8,5); scene.add(sol);
+function carregarMalha(){
+  if(MALHA.length<20){$('lMalha').style.display='none';return;}
+  const str=atob(MALHA); const buf=new Uint8Array(str.length); for(let i=0;i<str.length;i++)buf[i]=str.charCodeAt(i);
+  const dv=new DataView(buf.buffer); const nv=dv.getInt32(0,true), nt=dv.getInt32(4,true), ntt=dv.getInt32(8,true);
+  const ox=dv.getFloat32(12,true), oh=dv.getFloat32(16,true), oy=dv.getFloat32(20,true);
+  const q=new Uint16Array(buf.buffer,24,nv*3); let off=24+nv*6; off+=off%4;
+  const cor=new Uint8Array(buf.buffer,off,nv*3); off+=nv*3; off+=(4-off%4)%4;
+  const ind=new Uint32Array(buf.buffer,off,(nt+ntt)*3);
+  const pos=new Float32Array(nv*3); for(let i=0;i<nv;i++){pos[i*3]=q[i*3]/1000+ox;pos[i*3+1]=q[i*3+1]/1000+oh;pos[i*3+2]=-(q[i*3+2]/1000+oy);}
+  const mk=(a,b)=>{const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.BufferAttribute(pos,3));
+    g.setAttribute('color',new THREE.BufferAttribute(cor,3,true)); g.setIndex(new THREE.BufferAttribute(ind.subarray(a*3,b*3),1)); g.computeVertexNormals();
+    return new THREE.Mesh(g,new THREE.MeshLambertMaterial({vertexColors:true,side:THREE.DoubleSide,clippingPlanes:[corte]}));};
+  malha=mk(0,nt); malhaTeto=mk(nt,nt+ntt); malha.visible=false; malhaTeto.visible=false; scene.add(malha,malhaTeto);
+}
 
 $('corte').addEventListener('input',e=>{corte.constant=+e.target.value;$('vCorte').textContent=(+e.target.value).toFixed(2).replace('.',',')+' m';});
 $('tam').addEventListener('input',e=>{mat.size=+e.target.value;$('vTam').textContent=(e.target.value*100).toFixed(1).replace('.',',')+' cm';});
@@ -1260,7 +1281,7 @@ renderer.domElement.addEventListener('pointerup',e=>{
   if(!medir||!down||!nuvem)return; if(Math.hypot(e.clientX-down[0],e.clientY-down[1])>6)return;
   const r=renderer.domElement.getBoundingClientRect();
   ray.setFromCamera({x:(e.clientX-r.left)/r.width*2-1,y:-(e.clientY-r.top)/r.height*2+1},cam);
-  const alvos=[nuvem]; if(teto.visible)alvos.push(teto);
+  const alvos=[]; if(nuvem.visible)alvos.push(nuvem); if(teto.visible)alvos.push(teto); if(malha&&malha.visible)alvos.push(malha); if(malhaTeto&&malhaTeto.visible)alvos.push(malhaTeto);
   const hit=ray.intersectObjects(alvos).filter(h=>h.point.y<=corte.constant)[0]; if(!hit)return;
   const bruto=hit.point.clone(); const pl=plano(bruto);
   const p=pl?projetar(bruto,pl):bruto; marcador(p);
@@ -1295,7 +1316,7 @@ function etiquetas(){
 }
 function loop(){requestAnimationFrame(loop);ctl.update();renderer.render(scene,cam);etiquetas();}
 resize(); setVista('persp'); loop();
-carregar().catch(e=>{estado.textContent='Não foi possível carregar a nuvem de pontos ('+e.message+').';});
+carregar().then(()=>{try{carregarMalha();}catch(e){$('lMalha').style.display='none';}}).catch(e=>{estado.textContent='Não foi possível carregar a nuvem de pontos ('+e.message+').';});
 }
 </script>
 </body>

@@ -35,6 +35,7 @@ final class PointCloudViewController: UIViewController {
     private var vaoCount = 0
     private var vaoArmado: String?
     private let widthButton = UIButton(type: .system)
+    private let coverButton = UIButton(type: .system)
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -465,6 +466,12 @@ final class PointCloudViewController: UIViewController {
             self.widthButton.configuration = c
         }, for: .touchUpInside)
         view.addSubview(widthButton)
+        var cvc = UIButton.Configuration.gray(); cvc.cornerStyle = .capsule; cvc.title = "Cobertura"
+        cvc.image = UIImage(systemName: "map"); cvc.imagePadding = 6
+        coverButton.configuration = cvc
+        coverButton.translatesAutoresizingMaskIntoConstraints = false
+        coverButton.addAction(UIAction { [weak self] _ in self?.showCoverage() }, for: .touchUpInside)
+        view.addSubview(coverButton)
 
         let bottom = UIStackView(arrangedSubviews: [vaoButton, pauseButton, finishButton])
         bottom.spacing = 10
@@ -495,6 +502,8 @@ final class PointCloudViewController: UIViewController {
             widthButton.bottomAnchor.constraint(equalTo: legend.topAnchor, constant: -10),
             widthButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             modeButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            coverButton.topAnchor.constraint(equalTo: modeButton.bottomAnchor, constant: 8),
+            coverButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             toast.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -60),
             toast.heightAnchor.constraint(equalToConstant: 44),
@@ -587,6 +596,24 @@ final class PointCloudViewController: UIViewController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.closeLoopCountdown(n - 1) }
     }
 
+    private func showCoverage() {
+        guard let handler else { return }
+        let cam = arView.session.currentFrame?.camera.transform
+        coverButton.isEnabled = false
+        showToast("A preparar o mapa de cobertura…")
+        queue.async {
+            let pts = handler.cloud.snapshotWorld()
+            let res = CoverageMap.compute(points: pts, camera: cam)
+            DispatchQueue.main.async {
+                self.coverButton.isEnabled = true
+                guard let res else { self.showToast("Ainda há poucos pontos."); return }
+                let vc = CoverageViewController(result: res)
+                vc.modalPresentationStyle = .pageSheet
+                self.present(vc, animated: true)
+            }
+        }
+    }
+
     private func finishCapture(loopClosed: Bool) {
         guard let handler, let folder else { return }
         finishButton.isEnabled = false
@@ -621,7 +648,8 @@ final class PointCloudViewController: UIViewController {
                 let sub = "\(formatCount(cad.0.count)) pontos · \(df.string(from: Date())) · metros · mesmas coordenadas do nuvem_CAD.las"
                 do {
                     try AnchoredCloud.writeViewer(cad.0, cad.1, template: tpl, titulo: titulo, subtitulo: sub,
-                                                  bosch: bosch.isEmpty ? "Sem medidas Bosch." : bosch.joined(separator: " · "), to: html)
+                                                  bosch: bosch.isEmpty ? "Sem medidas Bosch." : bosch.joined(separator: " · "),
+                                                  malha: AnchoredCloud.meshForViewer(meshes), to: html)
                     files.append(html)
                 } catch { notes.append("Visualizador: \(error.localizedDescription)") }
                 cloud.lastCAD = nil
@@ -663,7 +691,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v2.9, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v3.0, malha no visualizador, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
