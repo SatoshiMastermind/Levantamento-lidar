@@ -158,6 +158,7 @@ final class PointCloudViewController: UIViewController {
         let ponto: [Float]? = p.map { [$0.x, $0.y, $0.z] }
 
         var jambs: ([Float]?, [Float]?) = (nil, nil)
+        var alturas: ([Float]?, [Float]?) = (nil, nil)
         let save: (String, String, String?, String?) -> Void = { [weak self] cat, tipo, dob, abre in
             guard let self, let handler = self.handler else { return }
             self.vaoCount += 1
@@ -166,6 +167,8 @@ final class PointCloudViewController: UIViewController {
                             poseColunas: pose, foto: "vao_\(id).jpg", anchorId: nil, timestamp: ts, larguraBosch: nil)
             v.dobradicaPonto = jambs.0
             v.ombreiraPonto = jambs.1
+            v.peitorilPonto = alturas.0
+            v.vergaPonto = alturas.1
             if let a = jambs.0, let b = jambs.1 {
                 let dx = a[0] - b[0], dz = a[2] - b[2]
                 v.larguraLiDAR = Double((dx * dx + dz * dz).squareRoot())
@@ -185,6 +188,28 @@ final class PointCloudViewController: UIViewController {
                 if let self, self.widthButton.tag == n, self.vaoArmado == nil { self.widthButton.isHidden = true }
             }
         }
+        // Alturas do vão: peitoril (janelas) e verga (todos), para cortes e alçados
+        let heights: (String, @escaping () -> Void) -> Void = { [weak self] cat, done in
+            guard let self else { return }
+            func verga() {
+                self.pick("Altura — VERGA", "Aponte a mira à parte de cima do vão (verga) e toque em Marcar.", ["Marcar", "Saltar"]) { op in
+                    if op == "Marcar" {
+                        alturas.1 = self.currentDepthPoint()
+                        if let p = alturas.1 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemBlue) }
+                    }
+                    done()
+                }
+            }
+            if cat == "janela" {
+                self.pick("Altura — PEITORIL", "Aponte a mira à parte de baixo do vão (peitoril) e toque em Marcar.", ["Marcar", "Saltar"]) { op in
+                    if op == "Marcar" {
+                        alturas.0 = self.currentDepthPoint()
+                        if let p = alturas.0 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemBlue) }
+                    }
+                    verga()
+                }
+            } else { verga() }
+        }
         let twoJambs: (String, String, String) -> Void = { [weak self] cat, tipo, que in
             self?.pick("1/2 — Um lado do \(que)", "Aponte a mira a uma das ombreiras (a meia altura do vão) e toque em Marcar.", ["Marcar"]) { _ in
                 guard let self else { return }
@@ -199,7 +224,7 @@ final class PointCloudViewController: UIViewController {
                         }
                         jambs.1 = p2
                         if let p = p2 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemRed) }
-                        save(cat, tipo, nil, nil)
+                        heights(cat) { save(cat, tipo, nil, nil) }
                     }
                 }
                 segundo(nil)
@@ -219,8 +244,10 @@ final class PointCloudViewController: UIViewController {
                         }
                         jambs.1 = p2
                         if let p = p2 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemRed) }
-                        self.pick("A folha abre…", nil, ["Para o meu lado", "Para o lado oposto"]) { ab in
-                            save(cat, tipo, nil, ab == "Para o meu lado" ? "para_mim" : "para_longe")
+                        heights(cat) {
+                            self.pick("A folha abre…", nil, ["Para o meu lado", "Para o lado oposto"]) { ab in
+                                save(cat, tipo, nil, ab == "Para o meu lado" ? "para_mim" : "para_longe")
+                            }
                         }
                     }
                 }
@@ -241,8 +268,10 @@ final class PointCloudViewController: UIViewController {
                             self.pick("2/2 — O outro lado", "Aponte à outra ombreira e toque em Marcar.", ["Marcar"]) { _ in
                                 jambs.1 = self.currentDepthPoint()
                                 if let p = jambs.1 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemRed) }
-                                self.pick("As folhas abrem…", nil, ["Para o meu lado", "Para o lado oposto"]) { ab in
-                                    save("porta", tipo, nil, ab == "Para o meu lado" ? "para_mim" : "para_longe")
+                                heights("porta") {
+                                    self.pick("As folhas abrem…", nil, ["Para o meu lado", "Para o lado oposto"]) { ab in
+                                        save("porta", tipo, nil, ab == "Para o meu lado" ? "para_mim" : "para_longe")
+                                    }
                                 }
                             }
                         }
@@ -634,7 +663,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v2.8, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v2.9, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)

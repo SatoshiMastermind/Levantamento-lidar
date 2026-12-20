@@ -577,6 +577,8 @@ struct VaoMark: Codable {
     var dobradicaPonto: [Float]? = nil     // ombreira do lado das dobradiças (mundo, m)
     var ombreiraPonto: [Float]? = nil      // ombreira do lado do puxador (mundo, m)
     var larguraLiDAR: Double? = nil        // distância entre as duas ombreiras
+    var peitorilPonto: [Float]? = nil      // parte de baixo do vão (janelas)
+    var vergaPonto: [Float]? = nil         // parte de cima do vão (verga)
 }
 
 /// Delegate da sessão AR do modo HD (fila própria, fora da thread principal).
