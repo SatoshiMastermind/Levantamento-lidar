@@ -256,7 +256,7 @@ final class PointCloudViewController: UIViewController {
             case "Roupeiro embutido":
                 self?.pick("Portas do roupeiro", nil, ["Correr", "De abrir"]) { tipo in twoJambs("roupeiro", tipo, "roupeiro") }
             default:
-                self?.pick("Elemento", nil, ["Lareira", "Escada (sobe para onde aponto)", "Pilar", "Nicho / courette"]) { tipo in save("outro", tipo, nil, nil) }
+                self?.pick("Elemento", nil, ["Lareira", "Escada — sobe para onde aponto", "Escada — desce para onde aponto", "Pilar", "Nicho / courette", "Zona de arrumos / pé-direito baixo"]) { tipo in save("outro", tipo, nil, nil) }
             }
         }
     }
@@ -633,7 +633,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v2.6, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v2.7, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
