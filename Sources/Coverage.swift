@@ -135,37 +135,51 @@ enum CoverageMap {
         // desenho (norte = mundo −Z = para cima)
         let px: CGFloat = max(2, min(6, 900 / CGFloat(max(W, H))))
         let size = CGSize(width: CGFloat(W) * px, height: CGFloat(H) * px + 40)
-        let img = UIGraphicsImageRenderer(size: size).image { ctx in
-            let g = ctx.cgContext
-            UIColor(white: 0.12, alpha: 1).setFill(); g.fill(CGRect(origin: .zero, size: size))
-            func cell(_ i: Int, _ c: UIColor) {
-                c.setFill(); g.fill(CGRect(x: CGFloat(i % W) * px, y: CGFloat(i / W) * px + 40, width: px, height: px))
-            }
-            for i in 0..<(W * H) {
-                if B.a[i] != 0 { cell(i, .white) }
-                else if F.a[i] != 0 { cell(i, UIColor(white: 0.55, alpha: 1)) }
-                else if A.a[i] != 0 { cell(i, UIColor(white: 0.3, alpha: 1)) }
-            }
-            for z in zones {
-                var sx = 0, sy = 0
-                for c in z { cell(c, .systemRed); sx += c % W; sy += c / W }
-                let cx = CGFloat(sx) / CGFloat(z.count) * px, cy = CGFloat(sy) / CGFloat(z.count) * px + 40
-                UIColor.systemRed.setStroke(); g.setLineWidth(3)
-                g.strokeEllipse(in: CGRect(x: cx - 18, y: cy - 18, width: 36, height: 36))
-            }
-            if let T = camera {
-                let p = AnchoredCloud.position(T)
-                let cx = CGFloat((p.x - xmin) / cs) * px, cy = CGFloat((p.z - zmin) / cs) * px + 40
-                let f = -SIMD2<Float>(T.columns.2.x, T.columns.2.z)
-                let n = simd_length(f) > 0.01 ? simd_normalize(f) : SIMD2<Float>(0, -1)
-                UIColor.systemBlue.setStroke(); g.setLineWidth(4)
-                g.move(to: CGPoint(x: cx, y: cy)); g.addLine(to: CGPoint(x: cx + CGFloat(n.x) * 30, y: cy + CGFloat(n.y) * 30)); g.strokePath()
-                UIColor.systemBlue.setFill(); g.fillEllipse(in: CGRect(x: cx - 8, y: cy - 8, width: 16, height: 16))
-            }
-            let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.boldSystemFont(ofSize: 18), .foregroundColor: UIColor.white]
-            ("N ↑   1 m = \(Int(px / cs * 1)) px" as NSString).draw(at: CGPoint(x: 10, y: 10), withAttributes: attrs)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let img = renderer.image { (ctx: UIGraphicsImageRendererContext) -> Void in
+            draw(ctx.cgContext, size: size, W: W, H: H, px: px, B: B.a, F: F.a, A: A.a, zones: zones,
+                 camera: camera, xmin: xmin, zmin: zmin, cs: cs)
         }
         return Result(image: img, openZones: zones.count)
+    }
+
+    private static func draw(_ g: CGContext, size: CGSize, W: Int, H: Int, px: CGFloat, B: [UInt8], F: [UInt8], A: [UInt8],
+                             zones: [[Int]], camera: simd_float4x4?, xmin: Float, zmin: Float, cs: Float) {
+        func cell(_ i: Int, _ c: UIColor) {
+            c.setFill()
+            let x = CGFloat(i % W) * px
+            let y = CGFloat(i / W) * px + 40
+            g.fill(CGRect(x: x, y: y, width: px, height: px))
+        }
+        UIColor(white: 0.12, alpha: 1).setFill(); g.fill(CGRect(origin: .zero, size: size))
+        let chao = UIColor(white: 0.55, alpha: 1), outro = UIColor(white: 0.3, alpha: 1)
+        for i in 0..<(W * H) {
+            if B[i] != 0 { cell(i, .white) } else if F[i] != 0 { cell(i, chao) } else if A[i] != 0 { cell(i, outro) }
+        }
+        for z in zones {
+            var sx = 0, sy = 0
+            for c in z { cell(c, .systemRed); sx += c % W; sy += c / W }
+            let n = CGFloat(z.count)
+            let cx: CGFloat = CGFloat(sx) / n * px
+            let cy: CGFloat = CGFloat(sy) / n * px + 40
+            UIColor.systemRed.setStroke(); g.setLineWidth(3)
+            g.strokeEllipse(in: CGRect(x: cx - 18, y: cy - 18, width: 36, height: 36))
+        }
+        if let T = camera {
+            let p = AnchoredCloud.position(T)
+            let cx: CGFloat = CGFloat((p.x - xmin) / cs) * px
+            let cy: CGFloat = CGFloat((p.z - zmin) / cs) * px + 40
+            let f = SIMD2<Float>(-T.columns.2.x, -T.columns.2.z)
+            let n: SIMD2<Float> = simd_length(f) > 0.01 ? simd_normalize(f) : SIMD2<Float>(0, -1)
+            let ex: CGFloat = cx + CGFloat(n.x) * 30
+            let ey: CGFloat = cy + CGFloat(n.y) * 30
+            UIColor.systemBlue.setStroke(); g.setLineWidth(4)
+            g.move(to: CGPoint(x: cx, y: cy)); g.addLine(to: CGPoint(x: ex, y: ey)); g.strokePath()
+            UIColor.systemBlue.setFill(); g.fillEllipse(in: CGRect(x: cx - 8, y: cy - 8, width: 16, height: 16))
+        }
+        let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.boldSystemFont(ofSize: 18), .foregroundColor: UIColor.white]
+        let escala = Int(px / CGFloat(cs))
+        ("N ↑   1 m = \(escala) px" as NSString).draw(at: CGPoint(x: 10, y: 10), withAttributes: attrs)
     }
 }
 

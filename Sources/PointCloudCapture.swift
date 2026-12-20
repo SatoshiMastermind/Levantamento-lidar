@@ -364,7 +364,6 @@ final class AnchoredCloud {
 
     /// Nuvem para CAD (ZWCAD/AutoCAD): LAS 1.2 formato 2 (XYZ + RGB), metros, Z para cima,
     /// chão em Z = 0 e paredes dominantes alinhadas com os eixos X/Y (planta não espelhada).
-    @discardableResult
     /// Transformação usada no último nuvem_CAD.las (para pôr a malha nas mesmas coordenadas).
     static var lastXform: (c: Float, s: Float, floor: Float, offX: Double, offY: Double)?
 
@@ -457,6 +456,7 @@ final class AnchoredCloud {
         return str
     }
 
+    @discardableResult
     static func writeLAS(_ voxels: [Int64: Voxel], to url: URL) throws -> ([SIMD3<Float>], [SIMD3<UInt16>]) {
         var pts: [SIMD3<Float>] = []
         var cols: [SIMD3<UInt16>] = []
