@@ -183,10 +183,7 @@ final class PointCloudViewController: UIViewController {
             v.peitorilPonto = alturas.0
             v.vergaPonto = alturas.1
             v.paredeRefPonto = parede
-            if let w = parede {
-                let ds = [jambs.0, jambs.1].compactMap { $0 }.map { Double(hypot($0[0] - w[0], $0[2] - w[2])) }
-                v.distanciaParedeLiDAR = ds.min()
-            }
+            if let w = parede { v.distanciaParedeLiDAR = Self.distAoLongo(jambs.0, jambs.1, w) }
             var an: [String: String] = ["pose": self.ancorarPose(t)]
             if let id = self.ancorar(ponto) { an["ponto"] = id }
             if let id = self.ancorar(jambs.0) { an["dobradica"] = id }
@@ -226,9 +223,7 @@ final class PointCloudViewController: UIViewController {
                     parede = self.currentDepthPoint()
                     if let p = parede { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemPurple) }
                     let lidar: String = {
-                        guard let w = parede else { return "" }
-                        let ds = [jambs.0, jambs.1].compactMap { $0 }.map { hypot($0[0] - w[0], $0[2] - w[2]) }
-                        guard let d = ds.min() else { return "" }
+                        guard let w = parede, let d = Self.distAoLongo(jambs.0, jambs.1, w) else { return "" }
                         return "\n\nLiDAR: " + String(format: "%.2f", d).replacingOccurrences(of: ".", with: ",") + " m"
                     }()
                     self.vaoDistArmado = proximoId
@@ -438,6 +433,16 @@ final class PointCloudViewController: UIViewController {
                 if op == "Marcar as pontas" { marcar() }
             }
         }
+    }
+
+    /// Distância da ombreira mais próxima à parede de referência, medida ao longo do vão (paralela à parede do vão).
+    static func distAoLongo(_ a: [Float]?, _ b: [Float]?, _ w: [Float]) -> Double? {
+        guard let a, let b else { return nil }
+        var ux = b[0] - a[0], uz = b[2] - a[2]
+        let n = (ux * ux + uz * uz).squareRoot(); guard n > 0.2 else { return nil }
+        ux /= n; uz /= n
+        let da = abs((w[0] - a[0]) * ux + (w[2] - a[2]) * uz), db = abs((w[0] - b[0]) * ux + (w[2] - b[2]) * uz)
+        return Double(min(da, db))
     }
 
     private func currentDepthPoint() -> [Float]? {
