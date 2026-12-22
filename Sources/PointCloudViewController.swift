@@ -2,44 +2,65 @@ import UIKit
 import ARKit
 import RealityKit
 
-/// Modo "Nuvem de pontos HD": profundidade LiDAR ancorada (deriva corrigida), malha colorida
-/// por tipo de superfície durante a captura, avisos de qualidade e fecho de volta no fim.
+/// Captura da nuvem de pontos (profundidade LiDAR ancorada) com ecrã simplificado:
+/// três botões (Marcar, Nota, Terminar), painéis que não tapam a mira e Bosch associado no momento.
 final class PointCloudViewController: UIViewController {
 
-    private var arView: ARView!
-    private var handler: LiDARSessionHandler?
+    let tipoEspaco: String
+    var nomeProjeto = ""
+    var checklist: [String: Bool] = [:]
+
+    var arView: ARView!
+    var handler: LiDARSessionHandler?
     private var folder: URL?
-    private let queue = DispatchQueue(label: "pt.levantamento.nuvem", qos: .userInitiated)
+    let queue = DispatchQueue(label: "pt.levantamento.nuvem", qos: .userInitiated)
     private let overlay = MeshOverlay()
     private var paused = false
     private var started = false
 
-    private let statusLabel = UILabel()
-    private let warningLabel = UILabel()
-    private let legend = UILabel()
+    let divisaoButton = UIButton(type: .system)
+    private let statusLabel = PaddedLabel()
+    private let warningLabel = PaddedLabel()
+    let laserButton = UIButton(type: .system)
+    let peButton = UIButton(type: .system)
     private let pauseButton = UIButton(type: .system)
-    private let finishButton = UIButton(type: .system)
     private let cancelButton = UIButton(type: .system)
+    private let mapButton = UIButton(type: .custom)
+    private let mapWarning = PaddedLabel()
+    private let marcarButton = UIButton(type: .system)
+    private let notaButton = UIButton(type: .system)
+    private let finishButton = UIButton(type: .system)
+    let bottomBar = UIStackView()
     private let spinner = UIActivityIndicatorView(style: .large)
-    private let laserButton = UIButton(type: .system)
-    private let toast = UILabel()
-    private let laser = BoschLaser.shared
+    private let toast = PaddedLabel()
+    let laser = BoschLaser.shared
     private let crosshair = UIView()
-    private let lostBanner = UILabel()
+    private let lostBanner = PaddedLabel()
     private var notNormalSince: Date?
-    private let haptic = UINotificationFeedbackGenerator()
-    private let vaoButton = UIButton(type: .system)
-    private let modeButton = UIButton(type: .system)
-    private var modoPontas = false
-    private var proximaPonta = "A"
-    private var vaoCount = 0
-    private var vaoArmado: String?
-    private var boschCount = 0
-    private var vaoDistArmado: String?
-    private var vaosLidar: [(id: String, desc: String, w: Double)] = []
-    private var vaosLigados: Set<String> = []
-    private let widthButton = UIButton(type: .system)
-    private let coverButton = UIButton(type: .system)
+    let haptic = UINotificationFeedbackGenerator()
+    private var coverTimer: Timer?
+    private var coverBusy = false
+
+    // Estado da captura
+    var panel: UIView?
+    var draft: VaoDraft?
+    var elemento: ElementoDraft?
+    var vaoCount = 0
+    var notaCount = 0
+    var boschCount = 0
+    var armado: (tipo: String, vao: String?)?
+    var vaosFeitos: [VaoResumo] = []
+    var peMedidas: [(divisao: String, metros: Double)] = []
+    var medidasLivres: Set<String> = []
+    var divisaoNome = ""
+
+    init(tipoEspaco: String) {
+        self.tipoEspaco = tipoEspaco
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -68,19 +89,6 @@ final class PointCloudViewController: UIViewController {
             handler.onMeshAnchors = { [weak self] anchors in
                 DispatchQueue.main.async { self?.overlay.update(anchors) }
             }
-            handler.onMarkSaved = { [weak self] mark in
-                DispatchQueue.main.async {
-                    let v = String(format: "%.3f", mark.metros).replacingOccurrences(of: ".", with: ",")
-                    let oque: String
-                    switch mark.tipo {
-                    case "largura_vao": oque = "largura de \(mark.vao ?? "vão")"
-                    case "ponta_parede_A": oque = "parede, ponta A"
-                    case "ponta_parede_B": oque = "parede, ponta B"
-                    default: oque = "medida livre"
-                    }
-                    self?.showToast("\(mark.id) \(oque): \(v) m")
-                }
-            }
             handler.onError = { [weak self] err in
                 DispatchQueue.main.async { self?.showMessage("Erro do LiDAR: \(err.localizedDescription)", then: nil) }
             }
@@ -106,239 +114,52 @@ final class PointCloudViewController: UIViewController {
         }
         if !started { started = true; startSession() }
         laser.onChange = { [weak self] in self?.refreshLaserButton() }
-        laser.onMeasurement = { [weak self] m in
-            guard let self, let handler = self.handler else { return }
-            var tipo = "livre"
-            var vao: String? = nil
-            if let a = self.vaoDistArmado {
-                tipo = "distancia_parede"; vao = a; self.vaoDistArmado = nil
-                self.showToast("\(a): distância à parede registada")
-            } else if let a = self.vaoArmado {
-                tipo = "largura_vao"; vao = a; self.vaosLigados.insert(a); self.vaoArmado = nil; self.widthButton.isHidden = true
-            } else if self.modoPontas {
-                tipo = "ponta_parede_" + self.proximaPonta
-                self.proximaPonta = self.proximaPonta == "A" ? "B" : "A"
-                self.refreshModeButton()
-            }
-            self.boschCount += 1
-            let mid = "M\(self.boschCount)"
-            self.queue.async { handler.addLaser(m, tipo: tipo, vao: vao) }
-            if tipo == "livre" { self.perguntarMedida(mid, m) }
-        }
+        laser.onMeasurement = { [weak self] m in self?.boschMeasured(m) }
         refreshLaserButton()
+        coverTimer?.invalidate()
+        coverTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in self?.refreshMap() }
     }
 
-    private func refreshLaserButton() {
-        var c = laserButton.configuration
-        switch laser.state {
-        case .ready: c?.title = "Bosch ligado — aponte a mira como o laser"; c?.baseBackgroundColor = .systemGreen
-        case .scanning, .connecting: c?.title = "A ligar…"; c?.baseBackgroundColor = nil
-        default: c?.title = "Ligar Bosch"; c?.baseBackgroundColor = nil
-        }
+    func refreshLaserButton() {
+        var c = Tema.chip(laser.state == .ready ? "Bosch ligado" : "Ligar Bosch")
+        if laser.state == .scanning || laser.state == .connecting { c.title = "A ligar…" }
+        c.image = UIImage(systemName: "ruler"); c.imagePadding = 6
+        if laser.state == .ready { c.baseForegroundColor = Tema.verde }
         laserButton.configuration = c
-        crosshair.layer.borderColor = (laser.state == .ready ? UIColor.systemYellow : UIColor.white.withAlphaComponent(0.8)).cgColor
+        crosshair.layer.borderColor = (laser.state == .ready ? Tema.laranja : UIColor.white).cgColor
     }
 
-    private func refreshModeButton() {
-        var c = modeButton.configuration
-        c?.title = modoPontas ? "Bosch: pontas de parede (\(proximaPonta))" : "Bosch: medida livre"
-        c?.baseBackgroundColor = modoPontas ? .systemTeal : nil
-        modeButton.configuration = c
+    // MARK: - Mira, avisos e mapa
+
+    func currentDepthPoint() -> [Float]? {
+        guard let f = arView.session.currentFrame, let p = Self.depthPoint(f) else { return nil }
+        return [p.x, p.y, p.z]
     }
 
-    // MARK: - Marcação de vãos
-
-    private func pick(_ title: String, _ message: String?, _ options: [String], _ done: @escaping (String) -> Void) {
-        let a = UIAlertController(title: title, message: message, preferredStyle: .actionSheet)
-        for o in options { a.addAction(UIAlertAction(title: o, style: .default) { _ in done(o) }) }
-        a.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
-        a.popoverPresentationController?.sourceView = view
-        a.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 120, width: 1, height: 1)
-        present(a, animated: true)
+    func addMarker(_ p: [Float]?, color: UIColor = .systemOrange) {
+        guard let p else { return }
+        let anchor = AnchorEntity(world: SIMD3<Float>(p[0], p[1], p[2]))
+        let ball = ModelEntity(mesh: .generateSphere(radius: 0.03), materials: [UnlitMaterial(color: color)])
+        anchor.addChild(ball)
+        arView.scene.addAnchor(anchor)
     }
 
-    @objc private func vaoTapped() {
-        guard let frame = arView.session.currentFrame else { return }
-        let center = CGPoint(x: arView.bounds.midX, y: arView.bounds.midY)
-        var p: SIMD4<Float>? = Self.depthPoint(frame)
-        if p == nil { p = arView.raycast(from: center, allowing: .estimatedPlane, alignment: .any).first?.worldTransform.columns.3 }
-        let t = frame.camera.transform
-        let pose = [t.columns.0, t.columns.1, t.columns.2, t.columns.3].map { [$0.x, $0.y, $0.z, $0.w] }
-        let image = frame.capturedImage
-        let ts = frame.timestamp
-        let ponto: [Float]? = p.map { [$0.x, $0.y, $0.z] }
+    func showToast(_ text: String) {
+        toast.text = text
+        view.bringSubviewToFront(toast)
+        toast.layer.removeAllAnimations()
+        toast.alpha = 1
+        UIView.animate(withDuration: 0.4, delay: 2.0, options: []) { self.toast.alpha = 0 }
+    }
 
-        var jambs: ([Float]?, [Float]?) = (nil, nil)
-        var alturas: ([Float]?, [Float]?) = (nil, nil)
-        var parede: [Float]? = nil
-        let proximoId = "V\(vaoCount + 1)"
-        let save: (String, String, String?, String?) -> Void = { [weak self] cat, tipo, dob, abre in
-            guard let self, let handler = self.handler else { return }
-            self.vaoCount += 1
-            let id = "V\(self.vaoCount)"
-            var v = VaoMark(id: id, categoria: cat, tipo: tipo, dobradica: dob, abre: abre, ponto: ponto,
-                            poseColunas: pose, foto: "vao_\(id).jpg", anchorId: nil, timestamp: ts, larguraBosch: nil)
-            v.dobradicaPonto = jambs.0
-            v.ombreiraPonto = jambs.1
-            v.peitorilPonto = alturas.0
-            v.vergaPonto = alturas.1
-            v.paredeRefPonto = parede
-            if let w = parede { v.distanciaParedeLiDAR = Self.distAoLongo(jambs.0, jambs.1, w) }
-            var an: [String: String] = ["pose": self.ancorarPose(t)]
-            if let id = self.ancorar(ponto) { an["ponto"] = id }
-            if let id = self.ancorar(jambs.0) { an["dobradica"] = id }
-            if let id = self.ancorar(jambs.1) { an["ombreira"] = id }
-            if let id = self.ancorar(alturas.0) { an["peitoril"] = id }
-            if let id = self.ancorar(alturas.1) { an["verga"] = id }
-            if let id = self.ancorar(parede) { an["parede"] = id }
-            v.ancoras = an
-            if let a = jambs.0, let b = jambs.1 {
-                let dx = a[0] - b[0], dz = a[2] - b[2]
-                v.larguraLiDAR = Double((dx * dx + dz * dz).squareRoot())
-                self.vaosLidar.append((id, "\(cat) \(tipo.lowercased())", v.larguraLiDAR ?? 0))
-            }
-            self.queue.async { handler.addVao(v, image: image) }
-            if let p { self.addMarker(SIMD3<Float>(p.x, p.y, p.z)) }
-            self.haptic.notificationOccurred(.success)
-            self.showToast("\(id): \(cat) \(tipo.lowercased()) registado")
-            var wc = self.widthButton.configuration
-            wc?.title = "Medir largura de \(id) com o Bosch"
-            self.widthButton.configuration = wc
-            self.widthButton.tag = self.vaoCount
-            self.widthButton.isHidden = false
-            self.vaoArmado = nil
-            let n = self.vaoCount
-            DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
-                if let self, self.widthButton.tag == n, self.vaoArmado == nil { self.widthButton.isHidden = true }
-            }
-        }
-        // Alturas do vão: peitoril (janelas) e verga (todos), para cortes e alçados
-        let heights: (String, @escaping () -> Void) -> Void = { [weak self] cat, done in
-            guard let self else { return }
-            // Posição do vão: distância da ombreira à parede de referência (nunca centrar por defeito)
-            func paredeRef() {
-                guard cat == "janela" || cat == "porta" else { done(); return }
-                self.pick("Posição — PAREDE DE REFERÊNCIA", "Aponte a mira à parede perpendicular mais próxima do vão (onde vai encostar o Bosch), a meia altura, e toque em Marcar.", ["Marcar", "Saltar"]) { op in
-                    guard op == "Marcar" else { done(); return }
-                    parede = self.currentDepthPoint()
-                    if let p = parede { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemPurple) }
-                    let lidar: String = {
-                        guard let w = parede, let d = Self.distAoLongo(jambs.0, jambs.1, w) else { return "" }
-                        return "\n\nLiDAR: " + String(format: "%.2f", d).replacingOccurrences(of: ".", with: ",") + " m"
-                    }()
-                    self.vaoDistArmado = proximoId
-                    self.pick("Medir com o Bosch", "Encoste o Bosch a essa parede e meça até à ombreira mais próxima. A medida fica associada ao vão.\(lidar)", ["Continuar"]) { _ in
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
-                            if self?.vaoDistArmado == proximoId { self?.vaoDistArmado = nil }
-                        }
-                        done()
-                    }
-                }
-            }
-            func verga() {
-                self.pick("Altura — VERGA", "Aponte a mira à parede logo acima do vão (verga), não ao vidro nem à folha, e toque em Marcar.", ["Marcar", "Saltar"]) { op in
-                    if op == "Marcar" {
-                        alturas.1 = self.currentDepthPoint()
-                        if let p = alturas.1 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemBlue) }
-                    }
-                    paredeRef()
-                }
-            }
-            if cat == "janela" {
-                self.pick("Altura — PEITORIL", "Aponte a mira ao peitoril (a pedra/parede logo abaixo do vão), não ao vidro, e toque em Marcar. Se a janela vai até ao chão, aponte ao chão junto ao aro.", ["Marcar", "Saltar"]) { op in
-                    if op == "Marcar" {
-                        alturas.0 = self.currentDepthPoint()
-                        if let p = alturas.0 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemBlue) }
-                    }
-                    verga()
-                }
-            } else { verga() }
-        }
-        let twoJambs: (String, String, String) -> Void = { [weak self] cat, tipo, que in
-            self?.pick("1/2 — Um lado do \(que)", "Aponte a mira a uma das ombreiras (a meia altura do vão) e toque em Marcar.", ["Marcar"]) { _ in
-                guard let self else { return }
-                jambs.0 = self.currentDepthPoint()
-                if let p = jambs.0 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemGreen) }
-                func segundo(_ aviso: String?) {
-                    self.pick("2/2 — O outro lado", (aviso.map { $0 + "\n\n" } ?? "") + "Mova o telemóvel até a mira estar na OUTRA ombreira do mesmo vão e toque em Marcar.", ["Marcar"]) { _ in
-                        let p2 = self.currentDepthPoint()
-                        if let a = jambs.0, let b = p2, hypot(a[0] - b[0], a[2] - b[2]) < 0.25 {
-                            segundo("⚠︎ Os dois lados ficaram no mesmo sítio.")
-                            return
-                        }
-                        jambs.1 = p2
-                        if let p = p2 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemRed) }
-                        heights(cat) { save(cat, tipo, nil, nil) }
-                    }
-                }
-                segundo(nil)
-            }
-        }
-        let doorSwing: (String, String) -> Void = { [weak self] cat, tipo in
-            self?.pick("1/2 — Ombreira das DOBRADIÇAS", "Aponte a mira à ombreira onde estão as dobradiças (a meia altura) e toque em Marcar.", ["Marcar"]) { _ in
-                guard let self else { return }
-                jambs.0 = self.currentDepthPoint()
-                if let p = jambs.0 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemGreen) }
-                func segundo(_ aviso: String?) {
-                    self.pick("2/2 — Ombreira do PUXADOR", (aviso.map { $0 + "\n\n" } ?? "") + "Mova o telemóvel até a mira estar na outra ombreira, do lado do puxador, e toque em Marcar.", ["Marcar"]) { _ in
-                        let p2 = self.currentDepthPoint()
-                        if let a = jambs.0, let b = p2, hypot(a[0] - b[0], a[2] - b[2]) < 0.25 {
-                            segundo("⚠︎ Os dois lados ficaram no mesmo sítio.")
-                            return
-                        }
-                        jambs.1 = p2
-                        if let p = p2 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemRed) }
-                        heights(cat) {
-                            self.pick("A folha abre…", nil, ["Para o meu lado", "Para o lado oposto"]) { ab in
-                                save(cat, tipo, nil, ab == "Para o meu lado" ? "para_mim" : "para_longe")
-                            }
-                        }
-                    }
-                }
-                segundo(nil)
-            }
-        }
-        pick("Marcar vão", "A mira deve estar no centro do vão ou do elemento.", ["Porta", "Janela", "Roupeiro embutido", "Outro elemento"]) { [weak self] cat in
-            switch cat {
-            case "Porta":
-                self?.pick("Tipo de porta", nil, ["1 folha", "2 folhas", "Correr à vista", "Correr embutida", "Sacada", "Vão sem porta"]) { tipo in
-                    switch tipo {
-                    case "1 folha", "Sacada": doorSwing("porta", tipo)
-                    case "2 folhas":
-                        self?.pick("1/2 — Um lado do vão", "Aponte a mira a uma das ombreiras (parede ou aro, não ao vidro), a meia altura, e toque em Marcar.", ["Marcar"]) { _ in
-                            guard let self else { return }
-                            jambs.0 = self.currentDepthPoint()
-                            if let p = jambs.0 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemGreen) }
-                            self.pick("2/2 — O outro lado", "Aponte à outra ombreira, à mesma altura, e toque em Marcar.", ["Marcar"]) { _ in
-                                jambs.1 = self.currentDepthPoint()
-                                if let a = jambs.0, let b = jambs.1, abs(a[1] - b[1]) > 0.4 {
-                                    self.showToast("⚠︎ As ombreiras ficaram a alturas diferentes — confirme a largura com o Bosch")
-                                }
-                                if let p = jambs.1 { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemRed) }
-                                heights("porta") {
-                                    self.pick("As folhas abrem…", nil, ["Para o meu lado", "Para o lado oposto"]) { ab in
-                                        save("porta", tipo, nil, ab == "Para o meu lado" ? "para_mim" : "para_longe")
-                                    }
-                                }
-                            }
-                        }
-                    default: twoJambs("porta", tipo, "vão")
-                    }
-                }
-            case "Janela":
-                self?.pick("Tipo de janela", nil, ["Correr", "Batente 1 folha", "Batente 2 folhas", "Basculante", "Fixa"]) { tipo in
-                    if tipo == "Batente 1 folha" { doorSwing("janela", tipo) } else { twoJambs("janela", tipo, "vão da janela") }
-                }
-            case "Roupeiro embutido":
-                self?.pick("Portas do roupeiro", nil, ["Correr", "De abrir"]) { tipo in twoJambs("roupeiro", tipo, "roupeiro") }
-            default:
-                self?.pick("Elemento", nil, ["Lareira", "Escada — sobe para onde aponto", "Escada — desce para onde aponto", "Pilar", "Nicho / courette", "Zona de arrumos / pé-direito baixo"]) { tipo in save("outro", tipo, nil, nil) }
-            }
-        }
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        UIApplication.shared.isIdleTimerDisabled = false
+        coverTimer?.invalidate()
     }
 
     /// Ponto da superfície no centro do ecrã a partir da profundidade LiDAR (mediana 7x7, confiança alta).
-    private static func depthPoint(_ frame: ARFrame) -> SIMD4<Float>? {
+    static func depthPoint(_ frame: ARFrame) -> SIMD4<Float>? {
         guard let sd = frame.sceneDepth else { return nil }
         let dm = sd.depthMap
         CVPixelBufferLockBaseAddress(dm, .readOnly)
@@ -377,7 +198,7 @@ final class PointCloudViewController: UIViewController {
     }
 
     /// Âncora ARKit num ponto: no fim dá a posição já corrigida (deriva e bússola).
-    private func ancorar(_ p: [Float]?) -> String? {
+    func ancorar(_ p: [Float]?) -> String? {
         guard let p else { return nil }
         var t = matrix_identity_float4x4; t.columns.3 = SIMD4<Float>(p[0], p[1], p[2], 1)
         let a = ARAnchor(name: "ponto", transform: t)
@@ -385,54 +206,10 @@ final class PointCloudViewController: UIViewController {
         return a.identifier.uuidString
     }
 
-    private func ancorarPose(_ t: simd_float4x4) -> String {
+    func ancorarPose(_ t: simd_float4x4) -> String {
         let a = ARAnchor(name: "pose", transform: t)
         arView.session.add(anchor: a)
         return a.identifier.uuidString
-    }
-
-    /// Depois de uma medida livre: associar a um vão (se a largura bate) ou marcar as pontas na nuvem.
-    private func perguntarMedida(_ id: String, _ m: Double) {
-        guard presentedViewController == nil, let handler else { return }
-        let txt = String(format: "%.3f", m).replacingOccurrences(of: ".", with: ",")
-        let marcar: () -> Void = { [weak self] in
-            guard let self else { return }
-            self.pick("\(id) — 1/2: onde ENCOSTOU o Bosch", "Aponte a mira ao ponto de onde mediu (traseira do Bosch) e toque em Marcar.", ["Marcar", "Saltar"]) { op in
-                guard op == "Marcar" else { return }
-                let a = self.currentDepthPoint()
-                if let p = a { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemYellow) }
-                self.pick("\(id) — 2/2: onde BATEU o laser", "Aponte a mira ao ponto vermelho do laser e toque em Marcar.", ["Marcar", "Saltar"]) { op2 in
-                    let b = op2 == "Marcar" ? self.currentDepthPoint() : nil
-                    if let p = b { self.addMarker(SIMD3<Float>(p[0], p[1], p[2]), color: .systemYellow) }
-                    let ia = self.ancorar(a), ib = self.ancorar(b)
-                    self.queue.async {
-                        handler.editMark(id) { mk in
-                            mk.pontaA = a; mk.pontaB = b
-                            var an = mk.ancoras ?? [:]; if let ia { an["A"] = ia }; if let ib { an["B"] = ib }; mk.ancoras = an
-                        }
-                    }
-                    if let a, let b {
-                        let d = simd_distance(SIMD3<Float>(a[0], a[1], a[2]), SIMD3<Float>(b[0], b[1], b[2]))
-                        self.showToast("\(id): Bosch \(txt) · LiDAR " + String(format: "%.3f", d).replacingOccurrences(of: ".", with: ","))
-                    }
-                }
-            }
-        }
-        if let c = vaosLidar.filter({ abs($0.w - m) <= 0.06 && !vaosLigados.contains($0.id) }).min(by: { abs($0.w - m) < abs($1.w - m) }) {
-            let w = String(format: "%.3f", c.w).replacingOccurrences(of: ".", with: ",")
-            pick("\(id) = \(txt) m", "É a largura de \(c.id) (\(c.desc), LiDAR \(w) m)?", ["Sim, é a largura de \(c.id)", "Não — marcar as pontas", "Saltar"]) { [weak self] op in
-                guard let self else { return }
-                if op.hasPrefix("Sim") {
-                    self.vaosLigados.insert(c.id)
-                    self.queue.async { handler.editMark(id) { mk in mk.tipo = "largura_vao"; mk.vao = c.id } }
-                    self.showToast("\(id) associada a \(c.id)")
-                } else if op.hasPrefix("Não") { marcar() }
-            }
-        } else {
-            pick("\(id) = \(txt) m", "Marcar na nuvem onde foi tirada esta medida? Fica visível nas paredes do visualizador 3D.", ["Marcar as pontas", "Saltar"]) { op in
-                if op == "Marcar as pontas" { marcar() }
-            }
-        }
     }
 
     /// Distância da ombreira mais próxima à parede de referência, medida ao longo do vão (paralela à parede do vão).
@@ -443,29 +220,6 @@ final class PointCloudViewController: UIViewController {
         ux /= n; uz /= n
         let da = abs((w[0] - a[0]) * ux + (w[2] - a[2]) * uz), db = abs((w[0] - b[0]) * ux + (w[2] - b[2]) * uz)
         return Double(min(da, db))
-    }
-
-    private func currentDepthPoint() -> [Float]? {
-        guard let f = arView.session.currentFrame, let p = Self.depthPoint(f) else { return nil }
-        return [p.x, p.y, p.z]
-    }
-
-    private func addMarker(_ p: SIMD3<Float>, color: UIColor = .systemOrange) {
-        let anchor = AnchorEntity(world: p)
-        let ball = ModelEntity(mesh: .generateSphere(radius: 0.035), materials: [UnlitMaterial(color: color)])
-        anchor.addChild(ball)
-        arView.scene.addAnchor(anchor)
-    }
-
-    private func showToast(_ text: String) {
-        toast.text = "  \(text)  "
-        UIView.animate(withDuration: 0.2) { self.toast.alpha = 1 }
-        UIView.animate(withDuration: 0.4, delay: 2.0, options: []) { self.toast.alpha = 0 }
-    }
-
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        UIApplication.shared.isIdleTimerDisabled = false
     }
 
     private func startSession() {
@@ -484,164 +238,6 @@ final class PointCloudViewController: UIViewController {
         arView.session.run(config, options: [.resetTracking, .removeExistingAnchors])
     }
 
-    // MARK: - Interface
-
-    private func setupOverlay() {
-        for l in [statusLabel, warningLabel, legend] {
-            l.textColor = .white
-            l.textAlignment = .center
-            l.numberOfLines = 0
-            l.backgroundColor = UIColor.black.withAlphaComponent(0.55)
-            l.layer.cornerRadius = 10
-            l.clipsToBounds = true
-        }
-        statusLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
-        warningLabel.font = .preferredFont(forTextStyle: .subheadline)
-        warningLabel.textColor = .systemYellow
-        warningLabel.isHidden = true
-        legend.font = .systemFont(ofSize: 12, weight: .medium)
-        legend.attributedText = Self.legendText()
-
-        var pc = UIButton.Configuration.gray(); pc.title = "Pausar"; pc.cornerStyle = .capsule
-        pauseButton.configuration = pc
-        pauseButton.addTarget(self, action: #selector(pauseTapped), for: .touchUpInside)
-        var fc = UIButton.Configuration.filled(); fc.title = "Concluir"; fc.cornerStyle = .capsule; fc.buttonSize = .large
-        finishButton.configuration = fc
-        finishButton.addTarget(self, action: #selector(finishTapped), for: .touchUpInside)
-        var cc = UIButton.Configuration.gray(); cc.title = "Cancelar"; cc.cornerStyle = .capsule
-        cancelButton.configuration = cc
-        cancelButton.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)
-        spinner.color = .white
-        spinner.hidesWhenStopped = true
-
-        var lc = UIButton.Configuration.gray(); lc.title = "Bosch"; lc.cornerStyle = .capsule
-        lc.image = UIImage(systemName: "ruler"); lc.imagePadding = 6
-        laserButton.configuration = lc
-        laserButton.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            if self.laser.state == .ready { self.laser.disconnect() } else { self.laser.connect() }
-        }, for: .touchUpInside)
-        toast.textColor = .black
-        toast.backgroundColor = UIColor.systemYellow
-        toast.font = .systemFont(ofSize: 15, weight: .semibold)
-        toast.textAlignment = .center
-        toast.layer.cornerRadius = 10
-        toast.clipsToBounds = true
-        toast.alpha = 0
-        toast.translatesAutoresizingMaskIntoConstraints = false
-        laserButton.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(toast)
-        view.addSubview(laserButton)
-
-        // Mira central: com o Bosch ligado, aponte o telemóvel na MESMA direção do laser ao disparar
-        crosshair.translatesAutoresizingMaskIntoConstraints = false
-        crosshair.isUserInteractionEnabled = false
-        crosshair.layer.borderColor = UIColor.systemYellow.cgColor
-        crosshair.layer.borderWidth = 2
-        crosshair.layer.cornerRadius = 22
-        crosshair.isHidden = false
-        let dot = UIView(frame: CGRect(x: 19, y: 19, width: 6, height: 6))
-        dot.backgroundColor = .systemYellow
-        dot.layer.cornerRadius = 3
-        crosshair.addSubview(dot)
-        view.addSubview(crosshair)
-
-        lostBanner.translatesAutoresizingMaskIntoConstraints = false
-        lostBanner.backgroundColor = .systemRed
-        lostBanner.textColor = .white
-        lostBanner.font = .systemFont(ofSize: 17, weight: .bold)
-        lostBanner.numberOfLines = 0
-        lostBanner.textAlignment = .center
-        lostBanner.text = "O iPhone perdeu a localização.\nVolte devagar a uma zona já captada e aponte para ela até esta mensagem desaparecer."
-        lostBanner.isHidden = true
-        view.addSubview(lostBanner)
-
-        var vc = UIButton.Configuration.filled(); vc.title = "Marcar vão"; vc.cornerStyle = .capsule
-        vc.image = UIImage(systemName: "door.left.hand.open"); vc.imagePadding = 6; vc.baseBackgroundColor = .systemOrange
-        vaoButton.configuration = vc
-        vaoButton.addTarget(self, action: #selector(vaoTapped), for: .touchUpInside)
-        var mc = UIButton.Configuration.gray(); mc.cornerStyle = .capsule; mc.title = "Bosch: medida livre"
-        modeButton.configuration = mc
-        modeButton.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            self.modoPontas.toggle(); self.proximaPonta = "A"; self.refreshModeButton()
-        }, for: .touchUpInside)
-        modeButton.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(modeButton)
-        var wbc = UIButton.Configuration.filled(); wbc.cornerStyle = .capsule; wbc.baseBackgroundColor = .systemYellow
-        wbc.baseForegroundColor = .black; wbc.title = "Medir largura"
-        widthButton.configuration = wbc
-        widthButton.isHidden = true
-        widthButton.translatesAutoresizingMaskIntoConstraints = false
-        widthButton.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            self.vaoArmado = "V\(self.widthButton.tag)"
-            var c = self.widthButton.configuration
-            c?.title = "Dispare o Bosch: largura de \(self.vaoArmado ?? "")"
-            self.widthButton.configuration = c
-        }, for: .touchUpInside)
-        view.addSubview(widthButton)
-        var cvc = UIButton.Configuration.gray(); cvc.cornerStyle = .capsule; cvc.title = "Cobertura"
-        cvc.image = UIImage(systemName: "map"); cvc.imagePadding = 6
-        coverButton.configuration = cvc
-        coverButton.translatesAutoresizingMaskIntoConstraints = false
-        coverButton.addAction(UIAction { [weak self] _ in self?.showCoverage() }, for: .touchUpInside)
-        view.addSubview(coverButton)
-
-        let bottom = UIStackView(arrangedSubviews: [vaoButton, pauseButton, finishButton])
-        bottom.spacing = 10
-        [statusLabel, warningLabel, legend, bottom, cancelButton, spinner].forEach {
-            $0.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview($0)
-        }
-        NSLayoutConstraint.activate([
-            statusLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            statusLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            statusLabel.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32),
-            statusLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
-            warningLabel.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 8),
-            warningLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            warningLabel.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32),
-            cancelButton.topAnchor.constraint(equalTo: warningLabel.bottomAnchor, constant: 8),
-            cancelButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            legend.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -12),
-            legend.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            legend.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -24),
-            bottom.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
-            bottom.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            laserButton.topAnchor.constraint(equalTo: warningLabel.bottomAnchor, constant: 8),
-            laserButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            modeButton.topAnchor.constraint(equalTo: laserButton.bottomAnchor, constant: 8),
-            widthButton.bottomAnchor.constraint(equalTo: legend.topAnchor, constant: -10),
-            widthButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            modeButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            coverButton.topAnchor.constraint(equalTo: modeButton.bottomAnchor, constant: 8),
-            coverButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toast.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -60),
-            toast.heightAnchor.constraint(equalToConstant: 44),
-            toast.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32),
-            crosshair.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            crosshair.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            crosshair.widthAnchor.constraint(equalToConstant: 44),
-            crosshair.heightAnchor.constraint(equalToConstant: 44),
-            lostBanner.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            lostBanner.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            lostBanner.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 90),
-            lostBanner.heightAnchor.constraint(greaterThanOrEqualToConstant: 80)
-        ])
-        statusLabel.text = "  A iniciar o LiDAR…  "
-    }
-
-    private static func legendText() -> NSAttributedString {
-        let s = NSMutableAttributedString(string: "  ")
-        s.append(NSAttributedString(string: "▦ ", attributes: [.foregroundColor: UIColor(red: 0.45, green: 0.95, blue: 1.0, alpha: 1)]))
-        s.append(NSAttributedString(string: "zona captada — cubra todas as paredes, chão e teto  ", attributes: [.foregroundColor: UIColor.white]))
-        return s
-    }
-
     private func updateLost(_ lost: Bool) {
         if lost {
             if notNormalSince == nil { notNormalSince = Date() }
@@ -658,29 +254,60 @@ final class PointCloudViewController: UIViewController {
     private func showStatus(warning: String?, stats: AnchoredCloud.Stats) {
         let lostWords = ["relocalizar", "indisponível", "Localização limitada", "Pouco detalhe"]
         updateLost(warning.map { w in lostWords.contains { w.contains($0) } } ?? false)
-        let state = paused ? "PAUSA" : "A captar"
-        statusLabel.text = "  \(state) • \(formatCount(stats.points)) pts • \(stats.keyframes) âncoras • \(stats.photos) fotos  "
+        let state = paused ? "Pausa · " : ""
+        statusLabel.text = "\(state)\(formatCount(stats.points)) pontos"
         warningLabel.isHidden = (warning == nil)
-        warningLabel.text = warning.map { "  ⚠︎ \($0)  " }
+        warningLabel.text = warning.map { "⚠︎ \($0)" }
+    }
+
+    /// Mapa de cobertura sempre visível no canto (atualizado de 4 em 4 segundos).
+    private func refreshMap() {
+        guard let handler, !coverBusy, !paused else { return }
+        coverBusy = true
+        let cam = arView.session.currentFrame?.camera.transform
+        queue.async {
+            let res = CoverageMap.compute(points: handler.cloud.snapshotWorld(maxPoints: 120_000), camera: cam)
+            DispatchQueue.main.async {
+                self.coverBusy = false
+                guard let res else { return }
+                self.mapButton.setImage(res.image, for: .normal)
+                self.mapWarning.isHidden = res.openZones == 0
+                self.mapWarning.text = "Falta fechar \(res.openZones) zona\(res.openZones == 1 ? "" : "s")"
+            }
+        }
+    }
+
+    private func showCoverage() {
+        guard let handler else { return }
+        let cam = arView.session.currentFrame?.camera.transform
+        showToast("A preparar o mapa…")
+        queue.async {
+            let res = CoverageMap.compute(points: handler.cloud.snapshotWorld(), camera: cam)
+            DispatchQueue.main.async {
+                guard let res else { self.showToast("Ainda há poucos pontos."); return }
+                let vc = CoverageViewController(result: res)
+                vc.modalPresentationStyle = .pageSheet
+                self.present(vc, animated: true)
+            }
+        }
     }
 
     // MARK: - Ações
 
-    @objc private func pauseTapped() {
+    private func pauseTapped() {
         guard let handler else { return }
         paused.toggle()
         let capture = !paused
         queue.async { handler.capturing = capture }
-        var c = pauseButton.configuration
-        c?.title = paused ? "Continuar" : "Pausar"
-        pauseButton.configuration = c
+        pauseButton.configuration = Tema.chip(paused ? "Continuar" : "Pausar")
     }
 
-    @objc private func cancelTapped() {
+    private func cancelTapped() {
         let alert = UIAlertController(title: "Cancelar captura?", message: "Os dados desta captura serão apagados.", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Continuar", style: .cancel))
         alert.addAction(UIAlertAction(title: "Descartar", style: .destructive) { [weak self] _ in
             guard let self else { return }
+            self.coverTimer?.invalidate()
             self.arView.session.pause()
             if let f = self.folder { try? FileManager.default.removeItem(at: f) }
             self.navigationController?.popViewController(animated: true)
@@ -688,10 +315,31 @@ final class PointCloudViewController: UIViewController {
         present(alert, animated: true)
     }
 
-    @objc private func finishTapped() {
+    /// Ecrã de fim: nome, o que falta e lista de verificação.
+    private func finishTapped() {
+        guard let handler else { return }
+        closePanel()
+        queue.async {
+            let faltas = FinishViewController.faltas(vaos: handler.vaos, marks: handler.marks, divisoes: handler.divisoes)
+            let resumo = "\(formatCount(handler.cloud.stats.points)) pontos · \(handler.vaos.count) vãos e elementos · \(handler.marks.count) medidas · \(handler.notas.count) notas"
+            DispatchQueue.main.async {
+                let vc = FinishViewController(nome: self.nomeProjeto, resumo: resumo, faltas: faltas,
+                                              lista: FinishViewController.lista(self.tipoEspaco), marcadas: self.checklist)
+                vc.onClose = { [weak self] nome, marcadas, concluir in
+                    self?.nomeProjeto = nome
+                    self?.checklist = marcadas
+                    if concluir { self?.askCloseLoop() }
+                }
+                vc.modalPresentationStyle = .fullScreen
+                self.present(vc, animated: true)
+            }
+        }
+    }
+
+    private func askCloseLoop() {
         let alert = UIAlertController(
             title: "Fechar a volta",
-            message: "Para corrigir a deriva, volte ao ponto onde começou e aponte para a mesma zona durante uns segundos. Quando lá estiver, toque em \"Estou no início\".",
+            message: "Volte ao ponto onde começou, aponte para a mesma zona e toque em \"Estou no início\".",
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Estou no início", style: .default) { [weak self] _ in
             self?.closeLoopCountdown(5)
@@ -704,34 +352,18 @@ final class PointCloudViewController: UIViewController {
     }
 
     private func closeLoopCountdown(_ n: Int) {
-        finishButton.isEnabled = false
+        bottomBar.isUserInteractionEnabled = false
         pauseButton.isEnabled = false
         if n <= 0 { finishCapture(loopClosed: true); return }
         statusLabel.text = "  A fechar a volta… mantenha o telemóvel apontado (\(n))  "
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.closeLoopCountdown(n - 1) }
     }
 
-    private func showCoverage() {
-        guard let handler else { return }
-        let cam = arView.session.currentFrame?.camera.transform
-        coverButton.isEnabled = false
-        showToast("A preparar o mapa de cobertura…")
-        queue.async {
-            let pts = handler.cloud.snapshotWorld()
-            let res = CoverageMap.compute(points: pts, camera: cam)
-            DispatchQueue.main.async {
-                self.coverButton.isEnabled = true
-                guard let res else { self.showToast("Ainda há poucos pontos."); return }
-                let vc = CoverageViewController(result: res)
-                vc.modalPresentationStyle = .pageSheet
-                self.present(vc, animated: true)
-            }
-        }
-    }
-
-    private func finishCapture(loopClosed: Bool) {
+    func finishCapture(loopClosed: Bool) {
         guard let handler, let folder else { return }
-        finishButton.isEnabled = false
+        let nome = nomeProjeto, tipoEspaco = self.tipoEspaco, checklist = self.checklist
+        coverTimer?.invalidate(); closePanel()
+        bottomBar.isUserInteractionEnabled = false
         pauseButton.isEnabled = false
         cancelButton.isEnabled = false
         spinner.startAnimating()
@@ -760,7 +392,7 @@ final class PointCloudViewController: UIViewController {
                 var bosch: [String] = []
                 for m in handler.marks { bosch.append("\(m.id) " + String(format: "%.3f", m.metros).replacingOccurrences(of: ".", with: ",")) }
                 let df = DateFormatter(); df.locale = Locale(identifier: "pt_PT"); df.dateFormat = "dd/MM/yyyy HH:mm"
-                let titulo = "Nuvem 3D — \(folder.lastPathComponent)"
+                let titulo = "Nuvem 3D — \(nome.isEmpty ? folder.lastPathComponent : nome)"
                 let sub = "\(formatCount(cad.0.count)) pontos · \(df.string(from: Date())) · metros · mesmas coordenadas do nuvem_CAD.las"
                 do {
                     try AnchoredCloud.writeViewer(cad.0, cad.1, template: tpl, titulo: titulo, subtitulo: sub,
@@ -791,6 +423,18 @@ final class PointCloudViewController: UIViewController {
                 let url = folder.appendingPathComponent("medidas_bosch.json")
                 if (try? enc.encode(handler.marks).write(to: url)) != nil { files.append(url) }
             }
+            func gravar<T: Encodable>(_ valor: T, _ nomeFicheiro: String) {
+                let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+                let url = folder.appendingPathComponent(nomeFicheiro)
+                if (try? enc.encode(valor).write(to: url)) != nil { files.append(url) }
+            }
+            if !handler.divisoes.isEmpty { gravar(handler.divisoes, "divisoes.json") }
+            if !handler.notas.isEmpty { gravar(handler.notas, "notas.json") }
+            gravar(checklist, "lista_final.json")
+            if !nome.isEmpty {
+                let url = folder.appendingPathComponent("projeto.txt")
+                if (try? nome.write(to: url, atomically: true, encoding: .utf8)) != nil { files.append(url) }
+            }
             let poses = folder.appendingPathComponent("fotos/poses.json")
             if (try? cloud.writePhotoIndex(to: poses)) != nil { files.append(poses) }
 
@@ -808,7 +452,8 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v3.2, posicao dos vaos a parede de referencia, nome do projeto, pontos ancorados, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v4.0, captura simplificada, divisoes, pe-direito, notas, elementos, posicao dos vaos a parede de referencia, nome do projeto, pontos ancorados, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Tipo de espaco: \(tipoEspaco)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)
             Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
@@ -837,33 +482,123 @@ final class PointCloudViewController: UIViewController {
                 guard let self else { return }
                 self.spinner.stopAnimating()
                 self.statusLabel.text = "  \(result.summary)  "
-                self.pedirNome(result) { self.share($0) }
+                self.share(result)
             }
         }
     }
 
-    /// No fim: nome do projeto (fica em projeto.txt e no título do visualizador 3D).
-    private func pedirNome(_ result: ExportResult, then: @escaping (ExportResult) -> Void) {
-        let a = UIAlertController(title: "Nome do levantamento", message: "Por exemplo: Moradia Silva — rés-do-chão", preferredStyle: .alert)
-        a.addTextField { tf in tf.placeholder = "Projeto / piso"; tf.autocapitalizationType = .sentences; tf.clearButtonMode = .whileEditing }
-        a.addAction(UIAlertAction(title: "Saltar", style: .cancel) { _ in then(result) })
-        a.addAction(UIAlertAction(title: "Guardar", style: .default) { _ in
-            let nome = (a.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !nome.isEmpty else { then(result); return }
-            let folder = result.folder
-            DispatchQueue.global(qos: .userInitiated).async {
-                try? nome.write(to: folder.appendingPathComponent("projeto.txt"), atomically: true, encoding: .utf8)
-                let html = folder.appendingPathComponent("nuvem_3D.html")
-                if var h = try? String(contentsOf: html, encoding: .utf8) {
-                    h = h.replacingOccurrences(of: "Nuvem 3D — \(folder.lastPathComponent)", with: "Nuvem 3D — \(nome)")
-                    try? h.write(to: html, atomically: true, encoding: .utf8)
-                }
-                let zip = (try? SurveyFolders.zip(folder)) ?? result.zip
-                let r = ExportResult(folder: folder, files: result.files, zip: zip, summary: result.summary)
-                DispatchQueue.main.async { then(r) }
-            }
-        })
-        present(a, animated: true)
+    // MARK: - Interface
+
+    private func setupOverlay() {
+        for l in [statusLabel, warningLabel, mapWarning, toast, lostBanner] {
+            l.textColor = .white
+            l.textAlignment = .center
+            l.numberOfLines = 0
+            l.backgroundColor = Tema.fundo.withAlphaComponent(0.82)
+            l.layer.cornerRadius = 12
+            l.clipsToBounds = true
+            l.font = .systemFont(ofSize: 13, weight: .semibold)
+        }
+        warningLabel.textColor = .systemYellow
+        warningLabel.isHidden = true
+        mapWarning.backgroundColor = .systemRed
+        mapWarning.isHidden = true
+        toast.backgroundColor = Tema.laranja
+        toast.textColor = .black
+        toast.font = .systemFont(ofSize: 15, weight: .semibold)
+        toast.alpha = 0
+        lostBanner.backgroundColor = UIColor.systemRed.withAlphaComponent(0.92)
+        lostBanner.font = .boldSystemFont(ofSize: 17)
+        lostBanner.text = "PAREDE O PERCURSO\nSeguimento perdido: volte devagar a uma zona já captada."
+        lostBanner.isHidden = true
+
+        var dc = Tema.botao("Divisão  ›", cheio: true); dc.buttonSize = .medium
+        divisaoButton.configuration = dc
+        divisaoButton.addAction(UIAction { [weak self] _ in self?.divisaoTapped() }, for: .touchUpInside)
+        peButton.configuration = Tema.chip("Pé-direito  ›")
+        peButton.addAction(UIAction { [weak self] _ in self?.peDireitoTapped() }, for: .touchUpInside)
+        laserButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            if self.laser.state == .ready { self.laser.disconnect() } else { self.laser.connect() }
+        }, for: .touchUpInside)
+        pauseButton.configuration = Tema.chip("Pausar")
+        pauseButton.addAction(UIAction { [weak self] _ in self?.pauseTapped() }, for: .touchUpInside)
+        cancelButton.configuration = Tema.chip("Cancelar")
+        cancelButton.addAction(UIAction { [weak self] _ in self?.cancelTapped() }, for: .touchUpInside)
+
+        mapButton.backgroundColor = Tema.fundo.withAlphaComponent(0.86)
+        mapButton.layer.cornerRadius = 16
+        mapButton.clipsToBounds = true
+        mapButton.imageView?.contentMode = .scaleAspectFit
+        mapButton.addAction(UIAction { [weak self] _ in self?.showCoverage() }, for: .touchUpInside)
+
+        marcarButton.configuration = Tema.grande("Marcar", icon: "door.left.hand.open", cheio: true)
+        marcarButton.addAction(UIAction { [weak self] _ in self?.marcarTapped() }, for: .touchUpInside)
+        notaButton.configuration = Tema.grande("Nota", icon: "camera", cheio: false)
+        notaButton.addAction(UIAction { [weak self] _ in self?.notaTapped() }, for: .touchUpInside)
+        finishButton.configuration = Tema.grande("Terminar", icon: "checkmark", cheio: false)
+        finishButton.addAction(UIAction { [weak self] _ in self?.finishTapped() }, for: .touchUpInside)
+        [marcarButton, notaButton, finishButton].forEach { bottomBar.addArrangedSubview($0) }
+        bottomBar.distribution = .fillEqually
+        bottomBar.spacing = 10
+
+        crosshair.isUserInteractionEnabled = false
+        crosshair.layer.borderColor = UIColor.white.cgColor
+        crosshair.layer.borderWidth = 2
+        crosshair.layer.cornerRadius = 22
+        let dot = UIView(frame: CGRect(x: 19, y: 19, width: 6, height: 6))
+        dot.backgroundColor = Tema.laranja
+        dot.layer.cornerRadius = 3
+        crosshair.addSubview(dot)
+        spinner.color = .white
+        spinner.hidesWhenStopped = true
+
+        let left = UIStackView(arrangedSubviews: [divisaoButton, statusLabel, laserButton, peButton])
+        left.axis = .vertical
+        left.alignment = .leading
+        left.spacing = 8
+        let small = UIStackView(arrangedSubviews: [pauseButton, cancelButton])
+        small.axis = .vertical
+        small.alignment = .trailing
+        small.spacing = 8
+
+        [left, mapButton, mapWarning, small, warningLabel, crosshair, lostBanner, bottomBar, spinner, toast].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview($0)
+        }
+        let g = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            left.topAnchor.constraint(equalTo: g.topAnchor, constant: 8),
+            left.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 14),
+            mapButton.topAnchor.constraint(equalTo: g.topAnchor, constant: 8),
+            mapButton.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -14),
+            mapButton.widthAnchor.constraint(equalToConstant: 124),
+            mapButton.heightAnchor.constraint(equalToConstant: 124),
+            mapWarning.topAnchor.constraint(equalTo: mapButton.bottomAnchor, constant: 6),
+            mapWarning.trailingAnchor.constraint(equalTo: mapButton.trailingAnchor),
+            small.topAnchor.constraint(equalTo: mapButton.bottomAnchor, constant: 40),
+            small.trailingAnchor.constraint(equalTo: mapButton.trailingAnchor),
+            warningLabel.topAnchor.constraint(equalTo: left.bottomAnchor, constant: 8),
+            warningLabel.leadingAnchor.constraint(equalTo: left.leadingAnchor),
+            warningLabel.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.62),
+            crosshair.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            crosshair.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            crosshair.widthAnchor.constraint(equalToConstant: 44),
+            crosshair.heightAnchor.constraint(equalToConstant: 44),
+            lostBanner.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            lostBanner.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            lostBanner.topAnchor.constraint(equalTo: crosshair.bottomAnchor, constant: 24),
+            bottomBar.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 14),
+            bottomBar.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -14),
+            bottomBar.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -10),
+            bottomBar.heightAnchor.constraint(equalToConstant: 88),
+            spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            toast.bottomAnchor.constraint(equalTo: crosshair.topAnchor, constant: -20),
+            toast.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32)
+        ])
+        statusLabel.text = "A iniciar o LiDAR…"
     }
 
     private func share(_ result: ExportResult) {

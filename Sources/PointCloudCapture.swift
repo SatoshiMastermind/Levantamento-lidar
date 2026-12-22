@@ -666,6 +666,28 @@ struct LaserMark: Codable {
     var ancoras: [String: String]? = nil
     /// true = coordenadas já no referencial final da nuvem (não aplicar correção por keyframe)
     var corrigido: Bool? = nil
+    /// Divisão onde foi tirada
+    var divisao: String? = nil
+}
+
+/// Divisão identificada ao entrar (nome + posição do telemóvel).
+struct Divisao: Codable {
+    var nome: String
+    var ponto: [Float]
+    var timestamp: TimeInterval
+    var ancora: String? = nil
+}
+
+/// Nota: fotografia, ponto apontado e texto (equipamentos, contadores, pontos de água…).
+struct Nota: Codable {
+    var id: String
+    var texto: String
+    var ponto: [Float]?
+    var poseColunas: [[Float]]
+    var foto: String
+    var divisao: String?
+    var ancoras: [String: String]? = nil
+    var corrigido: Bool? = nil
 }
 
 /// Vão ou elemento marcado durante a captura (porta, janela, roupeiro, lareira, escada…).
@@ -691,6 +713,8 @@ struct VaoMark: Codable {
     var corrigido: Bool? = nil             // true = pontos já no referencial final da nuvem
     var peitorilPonto: [Float]? = nil      // parte de baixo do vão (janelas)
     var vergaPonto: [Float]? = nil         // parte de cima do vão (verga)
+    var pontos: [[Float]]? = nil           // elementos (pilar, quadro, viga, curva…): pontos marcados
+    var divisao: String? = nil
 }
 
 /// Delegate da sessão AR do modo HD (fila própria, fora da thread principal).
@@ -699,6 +723,9 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
     var photoFolder: URL?
     private(set) var marks: [LaserMark] = []
     private(set) var vaos: [VaoMark] = []
+    private(set) var divisoes: [Divisao] = []
+    private(set) var notas: [Nota] = []
+    var divisaoAtual: String?
     private var pendingMarks: [(Double, String, String?)] = []
     var onMarkSaved: ((LaserMark) -> Void)?
     private let ci = CIContext()
@@ -724,6 +751,7 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
     func applyFinalAnchors(_ anchors: [ARAnchor]) {
         var T: [String: simd_float4x4] = [:]
         for a in anchors { T[a.identifier.uuidString] = a.transform }
+        applyFinalExtras(T)
         func pos(_ id: String?) -> [Float]? { id.flatMap { T[$0] }.map { [$0.columns.3.x, $0.columns.3.y, $0.columns.3.z] } }
         func cols(_ t: simd_float4x4) -> [[Float]] { [t.columns.0, t.columns.1, t.columns.2, t.columns.3].map { [$0.x, $0.y, $0.z, $0.w] } }
         for i in marks.indices {
@@ -743,6 +771,10 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
             if let p = pos(an["verga"]) { vaos[i].vergaPonto = p; ok = true }
             if let p = pos(an["parede"]) { vaos[i].paredeRefPonto = p; ok = true }
             if let pid = an["pose"], let tp = T[pid] { vaos[i].poseColunas = cols(tp) }
+            if var pts = vaos[i].pontos {
+                for k in pts.indices { if let p = pos(an["p\(k)"]) { pts[k] = p; ok = true } }
+                vaos[i].pontos = pts
+            }
             if let a = vaos[i].dobradicaPonto, let b = vaos[i].ombreiraPonto {
                 vaos[i].larguraLiDAR = Double(hypot(a[0] - b[0], a[2] - b[2]))
             }
@@ -750,15 +782,32 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
         }
     }
 
+    /// Chamar depois de applyFinalAnchors: divisões e notas no referencial final.
+    private func applyFinalExtras(_ T: [String: simd_float4x4]) {
+        func pos(_ id: String?) -> [Float]? { id.flatMap { T[$0] }.map { [$0.columns.3.x, $0.columns.3.y, $0.columns.3.z] } }
+        for i in divisoes.indices { if let p = pos(divisoes[i].ancora) { divisoes[i].ponto = p } }
+        for i in notas.indices {
+            guard let an = notas[i].ancoras else { continue }
+            if let p = pos(an["ponto"]) { notas[i].ponto = p; notas[i].corrigido = true }
+            if let pid = an["pose"], let tp = T[pid] {
+                notas[i].poseColunas = [tp.columns.0, tp.columns.1, tp.columns.2, tp.columns.3].map { [$0.x, $0.y, $0.z, $0.w] }
+            }
+        }
+    }
+
     /// Chamar na fila do delegate. Grava a foto do momento da marcação.
-    func addVao(_ v: VaoMark, image: CVPixelBuffer) {
+    func addDivisao(_ d: Divisao) { divisoes.append(d); divisaoAtual = d.nome }
+
+    func addNota(_ n: Nota, jpeg: Data?) {
+        if let folder = photoFolder, let jpeg { try? jpeg.write(to: folder.appendingPathComponent(n.foto)) }
+        notas.append(n)
+    }
+
+    func addVao(_ v: VaoMark, jpeg: Data?) {
         var v = v
         v.anchorId = cloud.currentKeyframeId?.uuidString
-        if let folder = photoFolder, let cs = CGColorSpace(name: CGColorSpace.sRGB),
-           let data = ci.jpegRepresentation(of: CIImage(cvPixelBuffer: image), colorSpace: cs,
-                                            options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.8]) {
-            try? data.write(to: folder.appendingPathComponent(v.foto))
-        }
+        v.divisao = divisaoAtual
+        if let folder = photoFolder, let jpeg { try? jpeg.write(to: folder.appendingPathComponent(v.foto)) }
         vaos.append(v)
         for m in marks where m.vao == v.id { linkVao(m) }   // medidas Bosch tiradas antes de o vão ficar gravado
     }
@@ -782,6 +831,7 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
             let a = ARAnchor(name: "medida_\(id)", transform: t)
             session?.add(anchor: a)
             mark.ancoras = ["pose": a.identifier.uuidString]
+            mark.divisao = divisaoAtual
             for e in pendingEdits[id] ?? [] { e(&mark) }
             pendingEdits[id] = nil
             marks.append(mark)
