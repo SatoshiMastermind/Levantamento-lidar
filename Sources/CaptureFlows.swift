@@ -118,7 +118,7 @@ extension PointCloudViewController {
         }
     }
 
-    private func showPasso(aviso: String? = nil) {
+    func showPasso(aviso: String? = nil) {
         guard let d = draft else { return }
         guard d.indice < d.passos.count else { showFolha(); return }
         let passo = d.passos[d.indice]
@@ -133,9 +133,18 @@ extension PointCloudViewController {
         case .ombreira:
             p.botao("Marcar", cheio: true) { [weak self] in self?.marcarOmbreira() }
         case .largura:
+            if laser.state == .ready {
+                let l = Tema.nota("À espera do Bosch…"); l.textColor = Tema.verde; p.add(l)
+            } else {
+                let l = Tema.nota("Bosch desligado."); l.textColor = .systemYellow; p.add(l)
+                p.botao("Ligar Bosch", cheio: true) { [weak self] in
+                    self?.laser.connect()
+                    self?.showToast("A ligar ao Bosch…")
+                }
+            }
             var estimada = ""
             if let w = d.larguraPosicao { estimada = " (\(virgula(w, 2)) m a confirmar)" }
-            p.botao("Sem Bosch" + estimada) { [weak self] in self?.avancar() }
+            p.botao("Saltar, sem Bosch" + estimada) { [weak self] in self?.avancar() }
         case .altura:
             p.grelha(["2,00", "2,10", "Outra", "Não sei"], colunas: 2) { [weak self] op in
                 if op == "Outra" { self?.pedirAltura() }
@@ -351,12 +360,87 @@ extension PointCloudViewController {
             refreshPe()
         }
         if tipo == "livre" { medidasLivres.insert(id) }
-        if perguntar { perguntarMedida(id, m) } else { showToast("\(id): \(virgula(m)) m registado") }
+        if perguntar { perguntarMedida(id, m) }
         // medida recebida no passo que a pedia: segue sozinho
         if let d = draft, vao == d.id, d.indice < d.passos.count {
-            if d.passos[d.indice] == .largura || d.passos[d.indice] == .altura { avancar() }
+            let passo = d.passos[d.indice]
+            if (passo == .largura && tipo == "largura_vao") || (passo == .altura && tipo == "altura_vao") { avancar() }
             else { showPasso() }
         }
+        mostrarMedida(id, m, tipo: tipo, vao: vao)
+    }
+
+    // MARK: - Valor recebido do medidor
+
+    /// Mostra em grande, durante 3 s, o valor que chegou, para se detetar logo uma leitura errada.
+    private func mostrarMedida(_ id: String, _ m: Double, tipo: String, vao: String?) {
+        boschCardWork?.cancel()
+        boschCard?.removeFromSuperview()
+
+        var destino = id
+        if tipo == "largura_vao", let vao { destino = "\(id) · largura de \(vao)" }
+        if tipo == "altura_vao", let vao { destino = "\(id) · altura de \(vao)" }
+        if tipo == "pe_direito" { destino = "\(id) · pé-direito" }
+
+        let valor = Tema.titulo("\(virgula(m)) m", size: 44)
+        valor.textAlignment = .center
+        let nota = Tema.nota(destino)
+        nota.textAlignment = .center
+        let anular = UIButton(type: .system)
+        anular.configuration = Tema.botao("Anular", cheio: false)
+
+        let card = UIStackView(arrangedSubviews: [valor, nota, anular])
+        card.axis = .vertical
+        card.spacing = 6
+        card.isLayoutMarginsRelativeArrangement = true
+        card.layoutMargins = UIEdgeInsets(top: 12, left: 20, bottom: 12, right: 20)
+        let fundo = UIView()
+        fundo.backgroundColor = Tema.fundo.withAlphaComponent(0.95)
+        fundo.layer.cornerRadius = 22
+        fundo.layer.borderWidth = 2
+        fundo.layer.borderColor = Tema.laranja.cgColor
+        fundo.translatesAutoresizingMaskIntoConstraints = false
+        card.translatesAutoresizingMaskIntoConstraints = false
+        fundo.addSubview(card)
+        view.addSubview(fundo)
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: fundo.topAnchor),
+            card.bottomAnchor.constraint(equalTo: fundo.bottomAnchor),
+            card.leadingAnchor.constraint(equalTo: fundo.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: fundo.trailingAnchor),
+            fundo.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            fundo.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 130),
+            fundo.widthAnchor.constraint(greaterThanOrEqualToConstant: 230)
+        ])
+        boschCard = fundo
+
+        anular.addAction(UIAction { [weak self] _ in self?.anularMedida(id, m, tipo: tipo, vao: vao) }, for: .touchUpInside)
+        haptic.notificationOccurred(.success)
+        let work = DispatchWorkItem { [weak fundo] in fundo?.removeFromSuperview() }
+        boschCardWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+    }
+
+    private func anularMedida(_ id: String, _ m: Double, tipo: String, vao: String?) {
+        guard let handler else { return }
+        boschCardWork?.cancel()
+        boschCard?.removeFromSuperview()
+        medidasLivres.remove(id)
+        queue.async { handler.anularMedida(id, metros: m, vao: vao) }
+        if tipo == "pe_direito", let i = peMedidas.lastIndex(where: { $0.metros == m }) {
+            peMedidas.remove(at: i)
+            if peMedidas.isEmpty { peButton.configuration = Tema.chip("Pé-direito  ›") } else { refreshPe() }
+        }
+        if let d = draft, d.id == vao {
+            // voltar ao passo que pedia esta medida
+            let passo: VaoDraft.Passo = tipo == "altura_vao" ? .altura : .largura
+            if tipo == "altura_vao" { draft?.altura = nil } else { draft?.larguraBosch = nil }
+            if let i = d.passos.firstIndex(of: passo), d.indice > i { draft?.indice = i }
+            showPasso()
+        } else if draft == nil && elemento == nil {
+            closePanel()
+        }
+        showToast("\(id) anulada: volte a medir")
     }
 
     private func etiquetar(_ id: String, tipo: String, vao: String?) {

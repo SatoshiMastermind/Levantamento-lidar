@@ -50,6 +50,9 @@ final class PointCloudViewController: UIViewController {
     var notaCount = 0
     var boschCount = 0
     var armado: (tipo: String, vao: String?)?
+    var boschCard: UIView?
+    var boschCardWork: DispatchWorkItem?
+    var boschLigado = false
     var vaosFeitos: [VaoResumo] = []
     var peMedidas: [(divisao: String, metros: Double)] = []
     var medidasLivres: Set<String> = []
@@ -114,8 +117,14 @@ final class PointCloudViewController: UIViewController {
             return
         }
         if !started { started = true; startSession() }
-        laser.onChange = { [weak self] in self?.refreshLaserButton() }
+        laser.onChange = { [weak self] in
+            guard let self else { return }
+            self.refreshLaserButton()
+            let ligado = self.laser.state == .ready
+            if ligado != self.boschLigado { self.boschLigado = ligado; if self.draft != nil && self.presentedViewController == nil { self.showPasso() } }
+        }
         laser.onMeasurement = { [weak self] m in self?.boschMeasured(m) }
+        boschLigado = laser.state == .ready
         refreshLaserButton()
         coverTimer?.invalidate()
         coverTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in self?.refreshMap() }
@@ -393,7 +402,7 @@ final class PointCloudViewController: UIViewController {
             if let cad = cloud.lastCAD, let tpl = Bundle.main.url(forResource: "visualizador", withExtension: "html") {
                 let html = folder.appendingPathComponent("nuvem_3D.html")
                 var bosch: [String] = []
-                for m in handler.marks { bosch.append("\(m.id) " + String(format: "%.3f", m.metros).replacingOccurrences(of: ".", with: ",")) }
+                for m in handler.marks where m.tipo != "anulada" { bosch.append("\(m.id) " + String(format: "%.3f", m.metros).replacingOccurrences(of: ".", with: ",")) }
                 let df = DateFormatter(); df.locale = Locale(identifier: "pt_PT"); df.dateFormat = "dd/MM/yyyy HH:mm"
                 let titulo = "Nuvem 3D — \(nome.isEmpty ? folder.lastPathComponent : nome)"
                 let sub = "\(formatCount(cad.0.count)) pontos · \(df.string(from: Date())) · metros · mesmas coordenadas do nuvem_CAD.las"
@@ -401,7 +410,7 @@ final class PointCloudViewController: UIViewController {
                     try AnchoredCloud.writeViewer(cad.0, cad.1, template: tpl, titulo: titulo, subtitulo: sub,
                                                   bosch: bosch.isEmpty ? "Sem medidas Bosch." : bosch.joined(separator: " · "),
                                                   malha: AnchoredCloud.meshForViewer(meshes),
-                                                  medidas: cloud.boschForViewer(handler.marks, anchors: anchors), to: html)
+                                                  medidas: cloud.boschForViewer(handler.marks.filter { $0.tipo != "anulada" }, anchors: anchors), to: html)
                     files.append(html)
                 } catch { notes.append("Visualizador: \(error.localizedDescription)") }
                 cloud.lastCAD = nil
@@ -459,7 +468,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v4.1, um ponto por vao, altura digitada, notas gerais, divisoes, pe-direito, notas, elementos, posicao dos vaos a parede de referencia, nome do projeto, pontos ancorados, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v4.2, valor do medidor em grande com anular, um ponto por vao, altura digitada, notas gerais, divisoes, pe-direito, notas, elementos, posicao dos vaos a parede de referencia, nome do projeto, pontos ancorados, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Tipo de espaco: \(tipoEspaco)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)

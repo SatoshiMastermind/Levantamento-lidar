@@ -807,6 +807,15 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
         notas.append(n)
     }
 
+    /// Leitura errada do medidor: fica no ficheiro como "anulada" e deixa de contar no vão.
+    func anularMedida(_ id: String, metros: Double, vao: String?) {
+        editMark(id) { m in m.tipo = "anulada"; m.vao = nil }
+        guard let vao, let i = vaos.firstIndex(where: { $0.id == vao }) else { return }
+        if vaos[i].larguraBosch == metros { vaos[i].larguraBosch = nil }
+        if vaos[i].distanciaParedeBosch == metros { vaos[i].distanciaParedeBosch = nil }
+        if vaos[i].alturaDigitada == metros { vaos[i].alturaDigitada = nil }
+    }
+
     func setDimensoes(_ id: String, _ texto: String) {
         if let i = vaos.firstIndex(where: { $0.id == id }) { vaos[i].dimensoes = texto }
     }
