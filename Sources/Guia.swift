@@ -42,7 +42,7 @@ extension PointCloudViewController {
         bottomBar.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let p = PainelView()
         p.add(indicadorPassos(etapa.rawValue))
-        armado = etapa == .altura ? ("pe_direito", nil) : nil
+        if etapa == .altura { armado = (tipo: "pe_direito", vao: nil) } else { armado = nil }
 
         switch etapa {
         case .paredes:
