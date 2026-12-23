@@ -3,10 +3,15 @@ import ARKit
 import RealityKit
 
 /// Captura da nuvem de pontos (profundidade LiDAR ancorada) com ecrã simplificado:
-/// três botões (Marcar, Nota, Terminar), painéis que não tapam a mira e Bosch associado no momento.
+/// um passo de cada vez (ver Guia.swift), painéis que não tapam a mira e Bosch associado no momento.
 final class PointCloudViewController: UIViewController {
 
-    let tipoEspaco: String
+    var tipoEspaco: String
+    var etapa: Etapa = .paredes
+    var feitos: [Feito] = []
+    var bolasAtuais: [AnchorEntity] = []
+    var zonasAbertas = 0
+    var voltarFim: DispatchWorkItem?
     var nomeProjeto = ""
     var notasGerais = ""
     var checklist: [String: Bool] = [:]
@@ -16,7 +21,7 @@ final class PointCloudViewController: UIViewController {
     private var folder: URL?
     let queue = DispatchQueue(label: "pt.levantamento.nuvem", qos: .userInitiated)
     private let overlay = MeshOverlay()
-    private var paused = false
+    var paused = false
     private var started = false
 
     let divisaoButton = UIButton(type: .system)
@@ -24,13 +29,10 @@ final class PointCloudViewController: UIViewController {
     private let warningLabel = PaddedLabel()
     let laserButton = UIButton(type: .system)
     let peButton = UIButton(type: .system)
-    private let pauseButton = UIButton(type: .system)
+    let pauseButton = UIButton(type: .system)
     private let cancelButton = UIButton(type: .system)
     private let mapButton = UIButton(type: .custom)
     private let mapWarning = PaddedLabel()
-    private let marcarButton = UIButton(type: .system)
-    private let notaButton = UIButton(type: .system)
-    private let finishButton = UIButton(type: .system)
     let bottomBar = UIStackView()
     private let spinner = UIActivityIndicatorView(style: .large)
     private let toast = PaddedLabel()
@@ -121,7 +123,7 @@ final class PointCloudViewController: UIViewController {
             guard let self else { return }
             self.refreshLaserButton()
             let ligado = self.laser.state == .ready
-            if ligado != self.boschLigado { self.boschLigado = ligado; if self.draft != nil && self.presentedViewController == nil { self.showPasso() } }
+            if ligado != self.boschLigado { self.boschLigado = ligado; if self.presentedViewController == nil { if self.draft != nil { self.showPasso() } else if self.panel == nil { self.mostrarGuia() } } }
         }
         laser.onMeasurement = { [weak self] m in self?.boschMeasured(m) }
         boschLigado = laser.state == .ready
@@ -152,6 +154,7 @@ final class PointCloudViewController: UIViewController {
         let ball = ModelEntity(mesh: .generateSphere(radius: 0.03), materials: [UnlitMaterial(color: color)])
         anchor.addChild(ball)
         arView.scene.addAnchor(anchor)
+        bolasAtuais.append(anchor)
     }
 
     func showToast(_ text: String) {
@@ -282,6 +285,10 @@ final class PointCloudViewController: UIViewController {
                 guard let res else { return }
                 self.mapButton.setImage(res.image, for: .normal)
                 self.mapWarning.isHidden = res.openZones == 0
+                if self.zonasAbertas != res.openZones {
+                    self.zonasAbertas = res.openZones
+                    if self.etapa == .paredes && self.panel == nil { self.mostrarGuia() }
+                }
                 self.mapWarning.text = "Falta fechar \(res.openZones) zona\(res.openZones == 1 ? "" : "s")"
             }
         }
@@ -304,7 +311,7 @@ final class PointCloudViewController: UIViewController {
 
     // MARK: - Ações
 
-    private func pauseTapped() {
+    func pauseTapped() {
         guard let handler else { return }
         paused.toggle()
         let capture = !paused
@@ -326,21 +333,25 @@ final class PointCloudViewController: UIViewController {
     }
 
     /// Ecrã de fim: nome, o que falta e lista de verificação.
-    private func finishTapped() {
+    func finishTapped() {
         guard let handler else { return }
+        voltarFim?.cancel()
         closePanel()
+        armado = nil
         queue.async {
             let faltas = FinishViewController.faltas(vaos: handler.vaos, marks: handler.marks, divisoes: handler.divisoes)
             let resumo = "\(formatCount(handler.cloud.stats.points)) pontos · \(handler.vaos.count) vãos e elementos · \(handler.marks.count) medidas · \(handler.notas.count) notas"
             DispatchQueue.main.async {
                 let vc = FinishViewController(nome: self.nomeProjeto, resumo: resumo, faltas: faltas,
-                                              lista: FinishViewController.lista(self.tipoEspaco), marcadas: self.checklist)
+                                              tipo: self.tipoEspaco, marcadas: self.checklist)
+                vc.onTipo = { [weak self] t in self?.tipoEspaco = t }
+                vc.onCompletar = { [weak self] f in self?.completar(f) }
                 vc.notasGerais = self.notasGerais
                 vc.onClose = { [weak self] nome, notas, marcadas, concluir in
                     self?.nomeProjeto = nome
                     self?.notasGerais = notas
                     self?.checklist = marcadas
-                    if concluir { self?.askCloseLoop() }
+                    if concluir { self?.askCloseLoop() } else { self?.mostrarGuia() }
                 }
                 vc.modalPresentationStyle = .fullScreen
                 self.present(vc, animated: true)
@@ -367,6 +378,7 @@ final class PointCloudViewController: UIViewController {
         bottomBar.isUserInteractionEnabled = false
         pauseButton.isEnabled = false
         if n <= 0 { finishCapture(loopClosed: true); return }
+        statusLabel.isHidden = false
         statusLabel.text = "  A fechar a volta… mantenha o telemóvel apontado (\(n))  "
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.closeLoopCountdown(n - 1) }
     }
@@ -379,6 +391,7 @@ final class PointCloudViewController: UIViewController {
         pauseButton.isEnabled = false
         cancelButton.isEnabled = false
         spinner.startAnimating()
+        statusLabel.isHidden = false
         statusLabel.text = "  A corrigir a deriva e a gravar…  "
 
         let anchors = arView.session.currentFrame?.anchors ?? []
@@ -443,6 +456,7 @@ final class PointCloudViewController: UIViewController {
             if !handler.divisoes.isEmpty { gravar(handler.divisoes, "divisoes.json") }
             if !handler.notas.isEmpty { gravar(handler.notas, "notas.json") }
             gravar(checklist, "lista_final.json")
+            gravar(FinishViewController.faltas(vaos: handler.vaos, marks: handler.marks, divisoes: handler.divisoes), "faltas.json")
             if !notasGerais.isEmpty {
                 let url = folder.appendingPathComponent("notas_gerais.txt")
                 if (try? notasGerais.write(to: url, atomically: true, encoding: .utf8)) != nil { files.append(url) }
@@ -468,7 +482,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v4.3, valor do medidor em grande com anular, um ponto por vao, altura digitada, notas gerais, divisoes, pe-direito, notas, elementos, posicao dos vaos a parede de referencia, nome do projeto, pontos ancorados, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v5.0, percurso guiado, desfazer, completar no fim, valor do medidor em grande com anular, um ponto por vao, altura digitada, notas gerais, divisoes, pe-direito, notas, elementos, posicao dos vaos a parede de referencia, nome do projeto, pontos ancorados, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Tipo de espaco: \(tipoEspaco)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)
@@ -548,15 +562,7 @@ final class PointCloudViewController: UIViewController {
         mapButton.imageView?.contentMode = .scaleAspectFit
         mapButton.addAction(UIAction { [weak self] _ in self?.showCoverage() }, for: .touchUpInside)
 
-        marcarButton.configuration = Tema.grande("Marcar", icon: "door.left.hand.open", cheio: true)
-        marcarButton.addAction(UIAction { [weak self] _ in self?.marcarTapped() }, for: .touchUpInside)
-        notaButton.configuration = Tema.grande("Nota", icon: "camera", cheio: false)
-        notaButton.addAction(UIAction { [weak self] _ in self?.notaTapped() }, for: .touchUpInside)
-        finishButton.configuration = Tema.grande("Terminar", icon: "checkmark", cheio: false)
-        finishButton.addAction(UIAction { [weak self] _ in self?.finishTapped() }, for: .touchUpInside)
-        [marcarButton, notaButton, finishButton].forEach { bottomBar.addArrangedSubview($0) }
-        bottomBar.distribution = .fillEqually
-        bottomBar.spacing = 10
+        bottomBar.axis = .vertical
 
         crosshair.isUserInteractionEnabled = false
         crosshair.layer.borderColor = UIColor.white.cgColor
@@ -569,11 +575,12 @@ final class PointCloudViewController: UIViewController {
         spinner.color = .white
         spinner.hidesWhenStopped = true
 
-        let left = UIStackView(arrangedSubviews: [divisaoButton, statusLabel, laserButton, peButton])
+        let left = UIStackView(arrangedSubviews: [divisaoButton, laserButton, statusLabel])
+        statusLabel.isHidden = true
         left.axis = .vertical
         left.alignment = .leading
         left.spacing = 8
-        let small = UIStackView(arrangedSubviews: [pauseButton, cancelButton])
+        let small = UIStackView(arrangedSubviews: [cancelButton])
         small.axis = .vertical
         small.alignment = .trailing
         small.spacing = 8
@@ -603,18 +610,18 @@ final class PointCloudViewController: UIViewController {
             crosshair.heightAnchor.constraint(equalToConstant: 44),
             lostBanner.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
             lostBanner.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-            lostBanner.topAnchor.constraint(equalTo: crosshair.bottomAnchor, constant: 24),
-            bottomBar.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 14),
-            bottomBar.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -14),
-            bottomBar.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -10),
-            bottomBar.heightAnchor.constraint(equalToConstant: 88),
+            lostBanner.bottomAnchor.constraint(equalTo: crosshair.topAnchor, constant: -24),
+            bottomBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            bottomBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bottomBar.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            bottomBar.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.56),
             spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             toast.bottomAnchor.constraint(equalTo: crosshair.topAnchor, constant: -20),
             toast.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32)
         ])
-        statusLabel.text = "A iniciar o LiDAR…"
+        mostrarGuia()
     }
 
     private func share(_ result: ExportResult) {

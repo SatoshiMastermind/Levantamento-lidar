@@ -3,18 +3,21 @@ import UIKit
 /// Fim do levantamento: nome, o que falta para a planta sair à primeira e lista por tipo de espaço.
 final class FinishViewController: UIViewController {
     var onClose: ((String, String, [String: Bool], Bool) -> Void)?
+    var onTipo: ((String) -> Void)?
+    var onCompletar: ((String) -> Void)?
     var notasGerais = ""
+    private let listaStack = UIStackView()
     private let notasView = UITextView()
 
     private let nome: String
     private let resumo: String
     private let faltas: [String]
-    private let lista: [String]
+    private var tipo: String
     private var marcadas: [String: Bool]
     private let field = UITextField()
 
-    init(nome: String, resumo: String, faltas: [String], lista: [String], marcadas: [String: Bool]) {
-        self.nome = nome; self.resumo = resumo; self.faltas = faltas; self.lista = lista; self.marcadas = marcadas
+    init(nome: String, resumo: String, faltas: [String], tipo: String, marcadas: [String: Bool]) {
+        self.nome = nome; self.resumo = resumo; self.faltas = faltas; self.tipo = tipo; self.marcadas = marcadas
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -51,11 +54,12 @@ final class FinishViewController: UIViewController {
         let stack = UIStackView()
         stack.axis = .vertical
         stack.spacing = 14
-        stack.addArrangedSubview(Tema.titulo("Terminar levantamento", size: 26))
+        stack.addArrangedSubview(indicadorPassos(3))
+        stack.addArrangedSubview(Tema.titulo(faltas.isEmpty ? "Está tudo!" : "Está quase!", size: 28))
         stack.addArrangedSubview(Tema.nota(resumo))
 
         field.text = nome
-        field.attributedPlaceholder = NSAttributedString(string: "Nome do projeto / piso", attributes: [.foregroundColor: Tema.texto2])
+        field.attributedPlaceholder = NSAttributedString(string: "Dê um nome a este espaço", attributes: [.foregroundColor: Tema.texto2])
         field.textColor = .white
         field.backgroundColor = Tema.cartao
         field.layer.cornerRadius = 12
@@ -67,24 +71,45 @@ final class FinishViewController: UIViewController {
         field.heightAnchor.constraint(equalToConstant: 50).isActive = true
         stack.addArrangedSubview(field)
 
-        let t = Tema.titulo(faltas.isEmpty ? "✓ Nada em falta nos vãos e medidas" : "Falta para a planta sair à primeira", size: 17)
-        t.textColor = faltas.isEmpty ? Tema.verde : Tema.laranja
-        stack.addArrangedSubview(t)
-        for f in faltas { stack.addArrangedSubview(Tema.nota("•  " + f)) }
-
-        stack.addArrangedSubview(Tema.titulo("Verificou? (toque: visto ou não há)", size: 17))
-        for item in lista {
+        if faltas.isEmpty {
+            stack.addArrangedSubview(marcaFeito("Larguras, alturas das portas e pé-direito"))
+        }
+        for f in faltas {
+            let pode = f.hasSuffix("falta a largura") || f.hasSuffix("altura da porta") || f.hasPrefix("Pé-direito")
             let b = UIButton(type: .system)
-            b.configuration = linha(item, marcadas[item] == true)
+            var c = UIButton.Configuration.filled()
+            c.title = f
+            if pode { c.subtitle = "Toque para completar" }
+            c.image = UIImage(systemName: "exclamationmark.circle.fill")
+            c.imagePadding = 10
+            c.baseBackgroundColor = Tema.cartao
+            c.baseForegroundColor = Tema.laranja
+            c.cornerStyle = .large
+            b.configuration = c
             b.contentHorizontalAlignment = .leading
-            b.addAction(UIAction { [weak self, weak b] _ in
-                guard let self else { return }
-                let novo = !(self.marcadas[item] == true)
-                self.marcadas[item] = novo
-                b?.configuration = self.linha(item, novo)
-            }, for: .touchUpInside)
+            b.isUserInteractionEnabled = pode
+            b.addAction(UIAction { [weak self] _ in self?.fechar(false, completar: f) }, for: .touchUpInside)
             stack.addArrangedSubview(b)
         }
+
+        stack.addArrangedSubview(Tema.titulo("Que espaço é?", size: 17))
+        let tipos = ["Habitação", "Restauração", "Comércio / escritório"]
+        let seg = UISegmentedControl(items: ["Habitação", "Restauração", "Comércio"])
+        seg.selectedSegmentIndex = tipos.firstIndex(of: tipo) ?? 0
+        seg.overrideUserInterfaceStyle = .dark
+        seg.addAction(UIAction { [weak self, weak seg] _ in
+            guard let self, let i = seg?.selectedSegmentIndex, tipos.indices.contains(i) else { return }
+            self.tipo = tipos[i]
+            self.onTipo?(tipos[i])
+            self.montarLista()
+        }, for: .valueChanged)
+        stack.addArrangedSubview(seg)
+
+        stack.addArrangedSubview(Tema.titulo("Verificou? (toque: visto ou não há)", size: 17))
+        listaStack.axis = .vertical
+        listaStack.spacing = 14
+        montarLista()
+        stack.addArrangedSubview(listaStack)
 
         stack.addArrangedSubview(Tema.titulo("Notas gerais", size: 17))
         notasView.text = notasGerais
@@ -97,10 +122,10 @@ final class FinishViewController: UIViewController {
         stack.addArrangedSubview(notasView)
 
         let concluir = UIButton(type: .system)
-        concluir.configuration = Tema.botao("Concluir e gravar", cheio: true)
+        concluir.configuration = Tema.botao("Gravar", cheio: true)
         concluir.addAction(UIAction { [weak self] _ in self?.fechar(true) }, for: .touchUpInside)
         let voltar = UIButton(type: .system)
-        voltar.configuration = Tema.botao("Voltar e completar", cheio: false)
+        voltar.configuration = Tema.botao("Voltar", cheio: false)
         voltar.addAction(UIAction { [weak self] _ in self?.fechar(false) }, for: .touchUpInside)
         let botoes = UIStackView(arrangedSubviews: [concluir, voltar])
         botoes.axis = .vertical
@@ -126,6 +151,28 @@ final class FinishViewController: UIViewController {
         ])
     }
 
+    private func marcaFeito(_ texto: String) -> UILabel {
+        let l = Tema.nota("✓  " + texto)
+        l.textColor = Tema.verde
+        return l
+    }
+
+    private func montarLista() {
+        listaStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for item in Self.lista(tipo) {
+            let b = UIButton(type: .system)
+            b.configuration = linha(item, marcadas[item] == true)
+            b.contentHorizontalAlignment = .leading
+            b.addAction(UIAction { [weak self, weak b] _ in
+                guard let self else { return }
+                let novo = !(self.marcadas[item] == true)
+                self.marcadas[item] = novo
+                b?.configuration = self.linha(item, novo)
+            }, for: .touchUpInside)
+            listaStack.addArrangedSubview(b)
+        }
+    }
+
     private func linha(_ item: String, _ on: Bool) -> UIButton.Configuration {
         var c = UIButton.Configuration.filled()
         c.title = item
@@ -137,11 +184,15 @@ final class FinishViewController: UIViewController {
         return c
     }
 
-    private func fechar(_ concluir: Bool) {
+    private func fechar(_ concluir: Bool, completar: String? = nil) {
         let n = (field.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let m = marcadas
         let done = onClose
         let texto = notasView.text ?? ""
-        dismiss(animated: true) { done?(n, texto, m, concluir) }
+        let seguir = onCompletar
+        dismiss(animated: true) {
+            done?(n, texto, m, concluir)
+            if let completar { seguir?(completar) }
+        }
     }
 }

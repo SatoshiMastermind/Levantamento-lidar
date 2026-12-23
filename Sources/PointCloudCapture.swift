@@ -817,6 +817,21 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
         if vaos[i].alturaDigitada == metros { vaos[i].alturaDigitada = nil }
     }
 
+    func removeVao(_ id: String) {
+        guard let i = vaos.firstIndex(where: { $0.id == id }) else { return }
+        for k in marks.indices where marks[k].vao == id { marks[k].tipo = "anulada"; marks[k].vao = nil }
+        if let folder = photoFolder { try? FileManager.default.removeItem(at: folder.appendingPathComponent(vaos[i].foto)) }
+        vaos.remove(at: i)
+    }
+
+    func setLargura(_ id: String, _ v: Double) {
+        if let i = vaos.firstIndex(where: { $0.id == id }) { vaos[i].larguraDigitada = v }
+    }
+
+    func setAltura(_ id: String, _ v: Double) {
+        if let i = vaos.firstIndex(where: { $0.id == id }) { vaos[i].alturaDigitada = v }
+    }
+
     func setDimensoes(_ id: String, _ texto: String) {
         if let i = vaos.firstIndex(where: { $0.id == id }) { vaos[i].dimensoes = texto }
     }

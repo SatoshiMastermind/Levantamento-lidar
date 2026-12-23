@@ -2,67 +2,51 @@ import UIKit
 import RoomPlan
 import ARKit
 
-/// Ecrã inicial: explica o fluxo e abre um novo levantamento.
+/// Ecrã inicial: um botão para medir e a lista dos espaços, com o que falta em cada um.
 final class StartViewController: UIViewController {
+
+    private let lista = UIStackView()
+    private let medir = UIButton(type: .system)
+    private let aviso = UILabel()
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Levantamento LiDAR 4.3"
-        view.backgroundColor = .systemBackground
+        title = "Levantamento LiDAR"
+        view.backgroundColor = Tema.fundo
+        overrideUserInterfaceStyle = .dark
 
-        let info = UILabel()
-        info.numberOfLines = 0
-        info.font = .preferredFont(forTextStyle: .callout)
-        info.textColor = .secondaryLabel
-        info.text = """
-        1. Toque em Novo levantamento e escolha o tipo de espaço.
-        2. Ao entrar numa divisão, toque em «Divisão». Percorra as paredes devagar, a 0,5–3,5 m, sem voltar atrás.
-        3. «Marcar» para portas, janelas, pilares, quadros… siga os passos no ecrã.
-        4. «Nota» para tudo o resto: fotografia e uma frase.
-        5. Bosch ligado: cada medida pergunta a que se refere. O pé-direito tem campo próprio.
-        6. No fim, volte ao ponto de partida e toque em Terminar.
-        """
-
-        let button = UIButton(type: .system)
         var config = UIButton.Configuration.filled()
-        config.title = "Novo levantamento"
+        config.title = "Medir um espaço"
+        config.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 40, weight: .medium))
+        config.imagePlacement = .top
+        config.imagePadding = 12
+        config.baseBackgroundColor = Tema.laranja
+        config.baseForegroundColor = .black
         config.cornerStyle = .large
-        config.buttonSize = .large
-        button.configuration = config
-        button.addTarget(self, action: #selector(escolherTipo(_:)), for: .touchUpInside)
-
-        let laserButton = UIButton(type: .system)
-        var lConfig = UIButton.Configuration.gray()
-        lConfig.title = "Testar medidor laser"
-        lConfig.cornerStyle = .large
-        lConfig.buttonSize = .large
-        laserButton.configuration = lConfig
-        laserButton.addAction(UIAction { [weak self] _ in
-            self?.navigationController?.pushViewController(LaserTestViewController(), animated: true)
+        medir.configuration = config
+        medir.heightAnchor.constraint(equalToConstant: 170).isActive = true
+        medir.addAction(UIAction { [weak self] _ in
+            self?.navigationController?.pushViewController(PointCloudViewController(tipoEspaco: "Habitação"), animated: true)
         }, for: .touchUpInside)
 
-        let listButton = UIButton(type: .system)
-        var liConfig = UIButton.Configuration.tinted()
-        liConfig.title = "Ver levantamentos em 3D"
-        liConfig.image = UIImage(systemName: "cube.transparent"); liConfig.imagePadding = 8
-        liConfig.cornerStyle = .large
-        liConfig.buttonSize = .large
-        listButton.configuration = liConfig
-        listButton.addAction(UIAction { [weak self] _ in
-            self?.navigationController?.pushViewController(SurveysListViewController(style: .insetGrouped), animated: true)
-        }, for: .touchUpInside)
+        aviso.numberOfLines = 0
+        aviso.font = .preferredFont(forTextStyle: .footnote)
+        aviso.textColor = .systemOrange
+        aviso.isHidden = true
 
-        let footer = UILabel()
-        footer.numberOfLines = 0
-        footer.font = .preferredFont(forTextStyle: .footnote)
-        footer.textColor = .tertiaryLabel
-        footer.text = "Os levantamentos ficam na app Ficheiros › No meu iPhone › Levantamento LiDAR."
+        lista.axis = .vertical
+        lista.spacing = 8
 
-        // Botões primeiro (sempre visíveis), instruções por baixo, tudo dentro de um scroll.
-        let stack = UIStackView(arrangedSubviews: [button, listButton, laserButton, footer, info])
+        let ajuda = UIButton(type: .system)
+        var aConfig = UIButton.Configuration.plain()
+        aConfig.title = "Como funciona?"
+        aConfig.baseForegroundColor = Tema.laranja
+        ajuda.configuration = aConfig
+        ajuda.addAction(UIAction { [weak self] _ in self?.mostrarAjuda() }, for: .touchUpInside)
+
+        let stack = UIStackView(arrangedSubviews: [medir, aviso, lista, ajuda])
         stack.axis = .vertical
-        stack.spacing = 16
-        stack.setCustomSpacing(24, after: footer)
+        stack.spacing = 20
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let scroll = UIScrollView()
@@ -84,31 +68,150 @@ final class StartViewController: UIViewController {
         ])
 
         if !ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
-            footer.text = "Nuvem de pontos HD indisponível: este dispositivo não fornece profundidade LiDAR."
-            footer.textColor = .systemOrange
+            aviso.text = "Nuvem de pontos HD indisponível: este dispositivo não fornece profundidade LiDAR."
+            aviso.isHidden = false
         }
         if !RoomCaptureSession.isSupported {
-            button.isEnabled = false
-            footer.text = "Este dispositivo não tem LiDAR compatível. É necessário iPhone Pro / iPad Pro com LiDAR e iOS 17 ou superior."
-            footer.textColor = .systemRed
+            medir.isEnabled = false
+            aviso.text = "Este dispositivo não tem LiDAR compatível. É necessário iPhone Pro / iPad Pro com LiDAR e iOS 17 ou superior."
+            aviso.textColor = .systemRed
+            aviso.isHidden = false
         }
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         navigationController?.setNavigationBarHidden(false, animated: animated)
+        navigationController?.overrideUserInterfaceStyle = .dark
+        montarLista()
     }
 
-    @objc private func escolherTipo(_ sender: UIButton) {
-        let a = UIAlertController(title: "Que espaço vai levantar?", message: nil, preferredStyle: .actionSheet)
-        for tipo in ["Habitação", "Restauração", "Comércio / escritório"] {
-            a.addAction(UIAlertAction(title: tipo, style: .default) { [weak self] _ in
-                self?.navigationController?.pushViewController(PointCloudViewController(tipoEspaco: tipo), animated: true)
-            })
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !UserDefaults.standard.bool(forKey: "ajudaVista") {
+            UserDefaults.standard.set(true, forKey: "ajudaVista")
+            mostrarAjuda()
         }
-        a.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
-        a.popoverPresentationController?.sourceView = sender
-        a.popoverPresentationController?.sourceRect = sender.bounds
-        present(a, animated: true)
+    }
+
+    private func mostrarAjuda() {
+        let ajuda = AjudaViewController()
+        ajuda.onTestarMedidor = { [weak self] in
+            self?.navigationController?.pushViewController(LaserTestViewController(), animated: true)
+        }
+        present(ajuda, animated: true)
+    }
+
+    private func montarLista() {
+        lista.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let todos = (try? FileManager.default.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil)) ?? []
+        let espacos = todos.filter { FileManager.default.fileExists(atPath: $0.appendingPathComponent("nuvem_3D.html").path) }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+        guard !espacos.isEmpty else { return }
+
+        lista.addArrangedSubview(Tema.titulo("Os meus espaços", size: 20))
+        for pasta in espacos.prefix(5) {
+            let data = pasta.lastPathComponent.replacingOccurrences(of: "NuvemHD_", with: "").replacingOccurrences(of: "_", with: " ")
+            var estado = data
+            var cor = Tema.texto2
+            if let d = try? Data(contentsOf: pasta.appendingPathComponent("faltas.json")),
+               let faltas = try? JSONDecoder().decode([String].self, from: d) {
+                estado = faltas.isEmpty ? "Completo" : (faltas.count == 1 ? "Falta 1 coisa" : "Faltam \(faltas.count) coisas")
+                cor = faltas.isEmpty ? Tema.verde : Tema.laranja
+            }
+            var c = UIButton.Configuration.filled()
+            c.title = SurveysListViewController.nome(pasta) ?? data
+            c.subtitle = estado
+            c.baseBackgroundColor = Tema.cartao
+            c.baseForegroundColor = .white
+            c.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { atual in
+                var novo = atual
+                novo.foregroundColor = cor
+                return novo
+            }
+            c.cornerStyle = .large
+            let b = UIButton(type: .system)
+            b.configuration = c
+            b.contentHorizontalAlignment = .leading
+            b.addAction(UIAction { [weak self] _ in
+                let html = pasta.appendingPathComponent("nuvem_3D.html")
+                self?.navigationController?.pushViewController(ViewerViewController(file: html), animated: true)
+            }, for: .touchUpInside)
+            lista.addArrangedSubview(b)
+        }
+
+        var t = UIButton.Configuration.plain()
+        t.title = "Ver todos e mudar nomes"
+        t.baseForegroundColor = Tema.laranja
+        let todosBotao = UIButton(type: .system)
+        todosBotao.configuration = t
+        todosBotao.addAction(UIAction { [weak self] _ in
+            self?.navigationController?.pushViewController(SurveysListViewController(style: .insetGrouped), animated: true)
+        }, for: .touchUpInside)
+        lista.addArrangedSubview(todosBotao)
+    }
+}
+
+/// «Como funciona?»: três passos, mostrado sozinho na primeira utilização.
+final class AjudaViewController: UIViewController {
+    var onTestarMedidor: (() -> Void)?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Tema.fundo
+
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 14
+        stack.addArrangedSubview(Tema.titulo("Meça um espaço em 3 passos", size: 28))
+        let passos = [("iphone", "1. Ande devagar", "Aponte o telemóvel às paredes, a toda a volta."),
+                      ("door.left.hand.open", "2. Mostre as portas e janelas", "A app diz onde apontar e o que medir."),
+                      ("checkmark", "3. Termine", "A app mostra o que falta antes de gravar.")]
+        for (icone, titulo, texto) in passos {
+            let imagem = UIImageView(image: UIImage(systemName: icone))
+            imagem.tintColor = Tema.laranja
+            imagem.contentMode = .scaleAspectFit
+            imagem.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            let textos = UIStackView(arrangedSubviews: [Tema.titulo(titulo, size: 19), Tema.nota(texto)])
+            textos.axis = .vertical
+            textos.spacing = 4
+            let linha = UIStackView(arrangedSubviews: [imagem, textos])
+            linha.spacing = 14
+            linha.alignment = .center
+            stack.addArrangedSubview(linha)
+        }
+        stack.addArrangedSubview(Tema.nota("Os levantamentos ficam na app Ficheiros › No meu iPhone › Levantamento LiDAR."))
+
+        let comecar = UIButton(type: .system)
+        comecar.configuration = Tema.botao("Começar", cheio: true)
+        comecar.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
+        let testar = UIButton(type: .system)
+        testar.configuration = Tema.botao("Testar o medidor laser", cheio: false)
+        testar.addAction(UIAction { [weak self] _ in
+            let ir = self?.onTestarMedidor
+            self?.dismiss(animated: true) { ir?() }
+        }, for: .touchUpInside)
+        let botoes = UIStackView(arrangedSubviews: [comecar, testar])
+        botoes.axis = .vertical
+        botoes.spacing = 8
+
+        let scroll = UIScrollView()
+        [scroll, botoes].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0) }
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(stack)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 24),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: botoes.topAnchor, constant: -10),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -24),
+            botoes.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            botoes.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+            botoes.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8)
+        ])
     }
 }

@@ -1,5 +1,6 @@
 import UIKit
 import ARKit
+import RealityKit
 import CoreImage
 import ImageIO
 import simd
@@ -60,6 +61,7 @@ extension PointCloudViewController {
         panel?.removeFromSuperview()
         panel = nil
         bottomBar.isHidden = false
+        mostrarGuia()
     }
 
     private func jpegAtual(_ frame: ARFrame) -> Data? {
@@ -76,7 +78,7 @@ extension PointCloudViewController {
 
     func marcarTapped() {
         let p = PainelView()
-        p.add(Tema.titulo("O que vai marcar?"))
+        p.add(Tema.titulo("Mais coisas"))
         p.add(Tema.nota("Aponte a mira ao centro do vão ou do elemento."))
         p.add(Tema.nota("Vãos"))
         p.grelha(["Porta", "Janela", "Portão", "Roupeiro"], colunas: 2) { [weak self] t in
@@ -91,7 +93,10 @@ extension PointCloudViewController {
         p.grelha(["Quadro elétrico", "AC parede", "AC teto", "Armário", "Loiças WC", "Balcão"], colunas: 3) { [weak self] t in
             self?.startElemento(t)
         }
-        p.botao("Cancelar") { [weak self] in self?.closePanel() }
+        p.add(Tema.nota("Outros"))
+        p.botao("Nota com fotografia") { [weak self] in self?.closePanel(); self?.notaTapped() }
+        p.botao(paused ? "Continuar a captar" : "Pausar a captura") { [weak self] in self?.pauseTapped(); self?.closePanel() }
+        p.botao("Voltar") { [weak self] in self?.closePanel() }
         showPanel(p)
     }
 
@@ -101,6 +106,8 @@ extension PointCloudViewController {
         guard let frame = arView.session.currentFrame else { return }
         var passos: [VaoDraft.Passo] = [.ombreira, .largura]
         if categoria == "porta" { passos.append(.altura) }
+        armado = nil
+        bolasAtuais = []
         draft = VaoDraft(id: "V\(vaoCount + 1)", categoria: categoria, passos: passos,
                          ponto: nil, pose: frame.camera.transform,
                          timestamp: frame.timestamp, jpeg: jpegAtual(frame))
@@ -110,10 +117,10 @@ extension PointCloudViewController {
     private func textoPasso(_ passo: VaoDraft.Passo, _ cat: String) -> (String, String) {
         switch passo {
         case .ombreira:
-            if cat == "porta" { return ("Ombreira das dobradiças", "Aponte e toque em Marcar.") }
-            return ("Uma ombreira", "Aponte ao aro, não ao vidro, e toque em Marcar.")
+            if cat == "porta" { return ("Aponte ao lado onde a porta está presa", "É o lado das dobradiças.") }
+            return ("Aponte a um dos lados", "Ao aro, não ao vidro.")
         case .largura:
-            return ("Dispare o Bosch", "De uma ombreira à outra.")
+            return ("Meça a largura", "Encoste o fundo do medidor a um lado e carregue no botão dele.")
         case .altura:
             return ("Altura da porta", "Toque na altura.")
         }
@@ -125,20 +132,23 @@ extension PointCloudViewController {
         let passo = d.passos[d.indice]
         let (t, texto) = textoPasso(passo, d.categoria)
         let p = PainelView()
-        p.add(Tema.nota("\(d.id) · \(d.categoria == "portao" ? "portão" : d.categoria) · passo \(d.indice + 1) de \(d.passos.count)"))
+        p.add(indicadorPassos(1))
+        p.add(Tema.nota("\(d.id) · \(d.categoria == "portao" ? "portão" : d.categoria)"))
         p.add(Tema.titulo(t))
         p.add(Tema.nota(texto))
         if let l = d.larguraBosch, passo == .ombreira { p.add(Tema.nota("Largura Bosch já registada: \(virgula(l)) m")) }
         if let aviso { let l = Tema.nota(aviso); l.textColor = .systemYellow; p.add(l) }
         switch passo {
         case .ombreira:
-            p.botao("Marcar", cheio: true) { [weak self] in self?.marcarOmbreira() }
+            p.botao("É aqui", cheio: true) { [weak self] in self?.marcarOmbreira() }
         case .largura:
             if laser.state != .ready {
-                p.botao("Ligar Bosch", cheio: true) { [weak self] in
+                p.botao("Ligar o medidor", cheio: true) { [weak self] in
                     self?.laser.connect()
-                    self?.showToast("A ligar ao Bosch…")
+                    self?.showToast("A ligar ao medidor…")
                 }
+            } else {
+                let l = Tema.nota("● Medidor ligado, à espera"); l.textColor = Tema.verde; p.add(l)
             }
             p.botao("Escrever medida") { [weak self] in self?.pedirLargura() }
         case .altura:
@@ -211,12 +221,25 @@ extension PointCloudViewController {
             queue.async { for id in ids { handler.editMark(id) { m in m.tipo = "livre"; m.vao = nil } } }
         }
         draft = nil
+        bolasAtuais.forEach { arView.scene.removeAnchor($0) }
+        bolasAtuais = []
         closePanel()
     }
 
     /// Último passo: só um toque sobre a folha.
     private func showFolha() {
         guard let d = draft else { return }
+        if d.categoria == "porta" {
+            let p = PainelView()
+            p.add(indicadorPassos(1))
+            p.add(Tema.titulo("Para onde abre a porta?"))
+            p.botao("Para o meu lado", cheio: true) { [weak self] in self?.guardarVao("1 folha, abre para cá") }
+            p.botao("Para o outro lado", cheio: true) { [weak self] in self?.guardarVao("1 folha, abre para lá") }
+            p.botao("Outro tipo de porta…") { [weak self] in self?.showTiposPorta() }
+            p.botao("Não sei") { [weak self] in self?.guardarVao("Por definir") }
+            showPanel(p)
+            return
+        }
         let opcoes: [String]
         switch d.categoria {
         case "porta": opcoes = ["1 folha, abre para cá", "1 folha, abre para lá", "2 folhas, para cá", "2 folhas, para lá", "Correr", "Sem porta"]
@@ -228,7 +251,16 @@ extension PointCloudViewController {
         p.add(Tema.titulo(d.categoria == "janela" ? "Que janela é?" : "Como abre?"))
         p.add(Tema.nota("«Para cá» é para o lado onde está agora."))
         p.grelha(opcoes, colunas: 2) { [weak self] op in self?.guardarVao(op) }
-        p.botao("Decidir depois") { [weak self] in self?.guardarVao("Por definir") }
+        p.botao("Não sei") { [weak self] in self?.guardarVao("Por definir") }
+        showPanel(p)
+    }
+
+    private func showTiposPorta() {
+        let p = PainelView()
+        p.add(Tema.titulo("Que porta é?"))
+        p.add(Tema.nota("«Para cá» é para o lado onde está agora."))
+        p.grelha(["2 folhas, para cá", "2 folhas, para lá", "Correr", "Sem porta"], colunas: 2) { [weak self] op in self?.guardarVao(op) }
+        p.botao("Não sei") { [weak self] in self?.guardarVao("Por definir") }
         showPanel(p)
     }
 
@@ -257,6 +289,9 @@ extension PointCloudViewController {
         vaosFeitos.append(VaoResumo(id: d.id, categoria: d.categoria, largura: d.larguraBosch ?? d.larguraDigitada ?? d.larguraPosicao ?? 0))
         let jpeg = d.jpeg
         queue.async { handler.addVao(v, jpeg: jpeg) }
+        let nomeCat = d.categoria == "portao" ? "portão" : d.categoria
+        feitos.append(Feito(id: d.id, nome: "\(nomeCat) \(d.id)", bolas: bolasAtuais))
+        bolasAtuais = []
         closePanel()
         showToast("\(d.id) registado")
     }
@@ -267,6 +302,8 @@ extension PointCloudViewController {
         guard let frame = arView.session.currentFrame else { return }
         let pontos: [String: Int] = ["Pilar": 3, "Armário": 3, "Balcão": 3, "Vão de escada": 3, "Claraboia": 3, "Parede curva": 0, "Outro": 0,
                                      "AC teto": 1, "AC parede": 1, "Quadro elétrico": 1, "Loiças WC": 1]
+        armado = nil
+        bolasAtuais = []
         elemento = ElementoDraft(nome: nome, total: pontos[nome] ?? 2, pose: frame.camera.transform,
                                  timestamp: frame.timestamp, jpeg: jpegAtual(frame))
         showElemento()
@@ -307,7 +344,13 @@ extension PointCloudViewController {
             if let e = self.elemento, e.total > 0, e.pontos.count >= e.total { self.guardarElemento() } else { self.showElemento() }
         }
         if !e.pontos.isEmpty { p.botao("Guardar com \(e.pontos.count)") { [weak self] in self?.guardarElemento() } }
-        p.botao("Cancelar") { [weak self] in self?.elemento = nil; self?.closePanel() }
+        p.botao("Cancelar") { [weak self] in
+            guard let self else { return }
+            self.elemento = nil
+            self.bolasAtuais.forEach { self.arView.scene.removeAnchor($0) }
+            self.bolasAtuais = []
+            self.closePanel()
+        }
         showPanel(p)
     }
 
@@ -324,6 +367,8 @@ extension PointCloudViewController {
         v.ancoras = an
         let jpeg = e.jpeg
         queue.async { handler.addVao(v, jpeg: jpeg) }
+        feitos.append(Feito(id: id, nome: "\(e.nome) \(id)", bolas: bolasAtuais))
+        bolasAtuais = []
         closePanel()
         showToast("\(id): \(e.nome) registado")
         if e.nome == "Quadro elétrico" || e.nome == "AC parede" { pedirDimensoes(id, e.nome) }
@@ -354,8 +399,10 @@ extension PointCloudViewController {
         var tipo = "livre"
         var vao: String? = nil
         var perguntar = false
+        var completou = false
         if let a = armado {
             tipo = a.tipo; vao = a.vao; armado = nil
+            completou = a.tipo == "largura_vao"
         } else if let d = draft {
             vao = d.id
             let passo: VaoDraft.Passo? = d.indice < d.passos.count ? d.passos[d.indice] : nil
@@ -379,6 +426,16 @@ extension PointCloudViewController {
             if (passo == .largura && tipo == "largura_vao") || (passo == .altura && tipo == "altura_vao") { avancar() }
             else { showPasso() }
         }
+        if completou {
+            closePanel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.draft == nil, self.elemento == nil, self.panel == nil, self.presentedViewController == nil else { return }
+                self.finishTapped()
+            }
+            voltarFim = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.2, execute: work)
+        }
+        else if tipo == "pe_direito" && panel == nil { mostrarGuia() }
         mostrarMedida(id, m, tipo: tipo, vao: vao)
     }
 
@@ -399,7 +456,7 @@ extension PointCloudViewController {
         let nota = Tema.nota(destino)
         nota.textAlignment = .center
         let anular = UIButton(type: .system)
-        anular.configuration = Tema.botao("Anular", cheio: false)
+        anular.configuration = Tema.botao("Medir outra vez", cheio: false)
 
         let card = UIStackView(arrangedSubviews: [valor, nota, anular])
         card.axis = .vertical
@@ -437,6 +494,7 @@ extension PointCloudViewController {
         guard let handler else { return }
         boschCardWork?.cancel()
         boschCard?.removeFromSuperview()
+        voltarFim?.cancel()
         medidasLivres.remove(id)
         queue.async { handler.anularMedida(id, metros: m, vao: vao) }
         if tipo == "pe_direito", let i = peMedidas.lastIndex(where: { $0.metros == m }) {
@@ -449,6 +507,8 @@ extension PointCloudViewController {
             if tipo == "altura_vao" { draft?.altura = nil } else { draft?.larguraBosch = nil }
             if let i = d.passos.firstIndex(of: passo), d.indice > i { draft?.indice = i }
             showPasso()
+        } else if tipo == "largura_vao", let vao, draft == nil {
+            completar("\(vao): falta a largura")
         } else if draft == nil && elemento == nil {
             closePanel()
         }
@@ -558,6 +618,7 @@ extension PointCloudViewController {
                 var c = Tema.botao("\(nome)  ›", cheio: true)
                 c.buttonSize = .medium
                 self.divisaoButton.configuration = c
+                if self.panel == nil { self.mostrarGuia() }
             }
         }
     }
