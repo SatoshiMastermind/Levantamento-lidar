@@ -142,9 +142,7 @@ extension PointCloudViewController {
                     self?.showToast("A ligar ao Bosch…")
                 }
             }
-            var estimada = ""
-            if let w = d.larguraPosicao { estimada = " (\(virgula(w, 2)) m a confirmar)" }
-            p.botao("Saltar, sem Bosch" + estimada) { [weak self] in self?.avancar() }
+            p.botao("Saltar, sem Bosch") { [weak self] in self?.avancar() }
         case .altura:
             p.grelha(["2,00", "2,10", "Outra", "Não sei"], colunas: 2) { [weak self] op in
                 if op == "Outra" { self?.pedirAltura() }
