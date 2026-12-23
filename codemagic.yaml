@@ -1,0 +1,33 @@
+workflows:
+  ios-ipa:
+    name: Compilar app iPhone (IPA)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: Instalar XcodeGen
+        script: which xcodegen || brew install xcodegen
+      - name: Gerar projeto Xcode
+        script: xcodegen generate
+      - name: Compilar (sem assinatura, o Sideloadly assina no PC)
+        script: |
+          set -o pipefail
+          xcodebuild \
+            -project LevantamentoLiDAR.xcodeproj \
+            -scheme LevantamentoLiDAR \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log
+      - name: Criar IPA
+        script: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/LevantamentoLiDAR.app Payload/
+          zip -qry LevantamentoLiDAR.ipa Payload
+          ls -lh LevantamentoLiDAR.ipa
+    artifacts:
+      - LevantamentoLiDAR.ipa
+      - build.log
