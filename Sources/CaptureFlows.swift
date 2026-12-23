@@ -16,6 +16,7 @@ struct VaoDraft {
     var timestamp: TimeInterval
     var jpeg: Data?
     var larguraBosch: Double?
+    var larguraDigitada: Double?
     var larguraPosicao: Double?  // estimativa: distância do iPhone ao ponto marcado
     var altura: Double?
     var medidas: [String] = []   // medidas Bosch tiradas durante o fluxo
@@ -109,10 +110,10 @@ extension PointCloudViewController {
     private func textoPasso(_ passo: VaoDraft.Passo, _ cat: String) -> (String, String) {
         switch passo {
         case .ombreira:
-            if cat == "porta" { return ("Ombreira das dobradiças", "Junto à ombreira oposta, aponte à ombreira das dobradiças e toque em Marcar.") }
-            return ("Uma ombreira", "Junto a um lado do vão, aponte ao lado oposto (aro ou parede, não o vidro) e toque em Marcar.")
+            if cat == "porta" { return ("Ombreira das dobradiças", "Aponte e toque em Marcar.") }
+            return ("Uma ombreira", "Aponte ao aro, não ao vidro, e toque em Marcar.")
         case .largura:
-            return ("Largura", "Encoste a base do Bosch a uma ombreira e dispare para a outra.")
+            return ("Dispare o Bosch", "De uma ombreira à outra.")
         case .altura:
             return ("Altura da porta", "Toque na altura.")
         }
@@ -133,16 +134,13 @@ extension PointCloudViewController {
         case .ombreira:
             p.botao("Marcar", cheio: true) { [weak self] in self?.marcarOmbreira() }
         case .largura:
-            if laser.state == .ready {
-                let l = Tema.nota("À espera do Bosch…"); l.textColor = Tema.verde; p.add(l)
-            } else {
-                let l = Tema.nota("Bosch desligado."); l.textColor = .systemYellow; p.add(l)
+            if laser.state != .ready {
                 p.botao("Ligar Bosch", cheio: true) { [weak self] in
                     self?.laser.connect()
                     self?.showToast("A ligar ao Bosch…")
                 }
             }
-            p.botao("Saltar, sem Bosch") { [weak self] in self?.avancar() }
+            p.botao("Escrever medida") { [weak self] in self?.pedirLargura() }
         case .altura:
             p.grelha(["2,00", "2,10", "Outra", "Não sei"], colunas: 2) { [weak self] op in
                 if op == "Outra" { self?.pedirAltura() }
@@ -169,6 +167,21 @@ extension PointCloudViewController {
         haptic.notificationOccurred(.success)
         draft = d
         avancar()
+    }
+
+    /// Alternativa ao Bosch: medida tirada à fita e escrita à mão.
+    private func pedirLargura() {
+        let a = UIAlertController(title: "Largura", message: "Em metros, por exemplo 0,90.", preferredStyle: .alert)
+        a.addTextField { tf in tf.keyboardType = .decimalPad }
+        a.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
+        a.addAction(UIAlertAction(title: "Guardar", style: .default) { [weak self] _ in
+            guard let self else { return }
+            let t = (a.textFields?.first?.text ?? "").replacingOccurrences(of: ",", with: ".")
+            guard let v = Double(t), v > 0.2, v < 15 else { self.showPasso(aviso: "Medida inválida."); return }
+            self.draft?.larguraDigitada = v
+            self.avancar()
+        })
+        present(a, animated: true)
     }
 
     private func pedirAltura() {
@@ -236,11 +249,12 @@ extension PointCloudViewController {
         v.dobradicaPonto = d.ponto
         v.larguraPosicao = d.larguraPosicao
         v.alturaDigitada = d.altura
+        v.larguraDigitada = d.larguraDigitada
         var an: [String: String] = ["pose": ancorarPose(d.pose)]
         if let id = ancorar(d.ponto) { an["ponto"] = id }
         if let id = ancorar(d.ponto) { an["dobradica"] = id }
         v.ancoras = an
-        vaosFeitos.append(VaoResumo(id: d.id, categoria: d.categoria, largura: d.larguraBosch ?? d.larguraPosicao ?? 0))
+        vaosFeitos.append(VaoResumo(id: d.id, categoria: d.categoria, largura: d.larguraBosch ?? d.larguraDigitada ?? d.larguraPosicao ?? 0))
         let jpeg = d.jpeg
         queue.async { handler.addVao(v, jpeg: jpeg) }
         closePanel()

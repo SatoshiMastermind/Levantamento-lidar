@@ -468,7 +468,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v4.2, valor do medidor em grande com anular, um ponto por vao, altura digitada, notas gerais, divisoes, pe-direito, notas, elementos, posicao dos vaos a parede de referencia, nome do projeto, pontos ancorados, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v4.3, valor do medidor em grande com anular, um ponto por vao, altura digitada, notas gerais, divisoes, pe-direito, notas, elementos, posicao dos vaos a parede de referencia, nome do projeto, pontos ancorados, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Tipo de espaco: \(tipoEspaco)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)

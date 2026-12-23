@@ -717,6 +717,7 @@ struct VaoMark: Codable {
     var divisao: String? = nil
     var larguraPosicao: Double? = nil      // estimativa sem Bosch: iPhone → ombreira marcada
     var alturaDigitada: Double? = nil      // altura do vão escolhida ou escrita
+    var larguraDigitada: Double? = nil     // largura escrita à mão (fita)
     var dimensoes: String? = nil           // tamanho escrito à mão (quadro, AC)
 }
 

@@ -34,7 +34,7 @@ final class FinishViewController: UIViewController {
     nonisolated static func faltas(vaos: [VaoMark], marks: [LaserMark], divisoes: [Divisao]) -> [String] {
         var out: [String] = []
         for v in vaos where v.categoria != "outro" {
-            if v.larguraBosch == nil { out.append("\(v.id): largura sem Bosch (a confirmar)") }
+            if v.larguraBosch == nil && v.larguraDigitada == nil { out.append("\(v.id): falta a largura") }
             if v.categoria == "porta" && v.alturaDigitada == nil { out.append("\(v.id): altura da porta") }
         }
         if !marks.contains(where: { $0.tipo == "pe_direito" }) { out.append("Pé-direito sem medida Bosch") }
