@@ -44,7 +44,11 @@ final class StartViewController: UIViewController {
         ajuda.configuration = aConfig
         ajuda.addAction(UIAction { [weak self] _ in self?.mostrarAjuda() }, for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [medir, aviso, lista, ajuda])
+        let info = Bundle.main.infoDictionary
+        let versao = Tema.nota("Versão \(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))")
+        versao.textAlignment = .center
+
+        let stack = UIStackView(arrangedSubviews: [medir, aviso, lista, ajuda, versao])
         stack.axis = .vertical
         stack.spacing = 20
         stack.translatesAutoresizingMaskIntoConstraints = false
