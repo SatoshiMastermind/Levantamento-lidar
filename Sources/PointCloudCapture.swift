@@ -715,6 +715,9 @@ struct VaoMark: Codable {
     var vergaPonto: [Float]? = nil         // parte de cima do vão (verga)
     var pontos: [[Float]]? = nil           // elementos (pilar, quadro, viga, curva…): pontos marcados
     var divisao: String? = nil
+    var larguraPosicao: Double? = nil      // estimativa sem Bosch: iPhone → ombreira marcada
+    var alturaDigitada: Double? = nil      // altura do vão escolhida ou escrita
+    var dimensoes: String? = nil           // tamanho escrito à mão (quadro, AC)
 }
 
 /// Delegate da sessão AR do modo HD (fila própria, fora da thread principal).
@@ -745,6 +748,7 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
         guard let vao = m.vao, let i = vaos.firstIndex(where: { $0.id == vao }) else { return }
         if m.tipo == "largura_vao" { vaos[i].larguraBosch = m.metros }
         if m.tipo == "distancia_parede" { vaos[i].distanciaParedeBosch = m.metros }
+        if m.tipo == "altura_vao" { vaos[i].alturaDigitada = m.metros }
     }
 
     /// No fim: substitui os pontos e poses pelas posições finais das respetivas âncoras (deriva e bússola corrigidas).
@@ -801,6 +805,10 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
     func addNota(_ n: Nota, jpeg: Data?) {
         if let folder = photoFolder, let jpeg { try? jpeg.write(to: folder.appendingPathComponent(n.foto)) }
         notas.append(n)
+    }
+
+    func setDimensoes(_ id: String, _ texto: String) {
+        if let i = vaos.firstIndex(where: { $0.id == id }) { vaos[i].dimensoes = texto }
     }
 
     func addVao(_ v: VaoMark, jpeg: Data?) {

@@ -8,6 +8,7 @@ final class PointCloudViewController: UIViewController {
 
     let tipoEspaco: String
     var nomeProjeto = ""
+    var notasGerais = ""
     var checklist: [String: Bool] = [:]
 
     var arView: ARView!
@@ -325,8 +326,10 @@ final class PointCloudViewController: UIViewController {
             DispatchQueue.main.async {
                 let vc = FinishViewController(nome: self.nomeProjeto, resumo: resumo, faltas: faltas,
                                               lista: FinishViewController.lista(self.tipoEspaco), marcadas: self.checklist)
-                vc.onClose = { [weak self] nome, marcadas, concluir in
+                vc.notasGerais = self.notasGerais
+                vc.onClose = { [weak self] nome, notas, marcadas, concluir in
                     self?.nomeProjeto = nome
+                    self?.notasGerais = notas
                     self?.checklist = marcadas
                     if concluir { self?.askCloseLoop() }
                 }
@@ -361,7 +364,7 @@ final class PointCloudViewController: UIViewController {
 
     func finishCapture(loopClosed: Bool) {
         guard let handler, let folder else { return }
-        let nome = nomeProjeto, tipoEspaco = self.tipoEspaco, checklist = self.checklist
+        let nome = nomeProjeto, tipoEspaco = self.tipoEspaco, checklist = self.checklist, notasGerais = self.notasGerais
         coverTimer?.invalidate(); closePanel()
         bottomBar.isUserInteractionEnabled = false
         pauseButton.isEnabled = false
@@ -431,6 +434,10 @@ final class PointCloudViewController: UIViewController {
             if !handler.divisoes.isEmpty { gravar(handler.divisoes, "divisoes.json") }
             if !handler.notas.isEmpty { gravar(handler.notas, "notas.json") }
             gravar(checklist, "lista_final.json")
+            if !notasGerais.isEmpty {
+                let url = folder.appendingPathComponent("notas_gerais.txt")
+                if (try? notasGerais.write(to: url, atomically: true, encoding: .utf8)) != nil { files.append(url) }
+            }
             if !nome.isEmpty {
                 let url = folder.appendingPathComponent("projeto.txt")
                 if (try? nome.write(to: url, atomically: true, encoding: .utf8)) != nil { files.append(url) }
@@ -452,7 +459,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v4.0, captura simplificada, divisoes, pe-direito, notas, elementos, posicao dos vaos a parede de referencia, nome do projeto, pontos ancorados, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v4.1, um ponto por vao, altura digitada, notas gerais, divisoes, pe-direito, notas, elementos, posicao dos vaos a parede de referencia, nome do projeto, pontos ancorados, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Tipo de espaco: \(tipoEspaco)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)

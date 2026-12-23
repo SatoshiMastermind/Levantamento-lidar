@@ -4,9 +4,9 @@ import CoreImage
 import ImageIO
 import simd
 
-/// Vão em marcação (passos guiados).
+/// Vão em marcação: um ponto na ombreira, a largura (Bosch) e, nas portas, a altura.
 struct VaoDraft {
-    enum Passo { case ombreira1, ombreira2, peitoril, verga, parede }
+    enum Passo { case ombreira, largura, altura }
     let id: String
     let categoria: String        // porta, janela, portao, roupeiro
     var passos: [Passo]
@@ -15,10 +15,9 @@ struct VaoDraft {
     var pose: simd_float4x4
     var timestamp: TimeInterval
     var jpeg: Data?
-    var jambs: ([Float]?, [Float]?) = (nil, nil)
-    var peitoril: [Float]?
-    var verga: [Float]?
-    var parede: [Float]?
+    var larguraBosch: Double?
+    var larguraPosicao: Double?  // estimativa: distância do iPhone ao ponto marcado
+    var altura: Double?
     var medidas: [String] = []   // medidas Bosch tiradas durante o fluxo
 }
 
@@ -95,102 +94,94 @@ extension PointCloudViewController {
         showPanel(p)
     }
 
-    // MARK: - Vãos (passos guiados)
+    // MARK: - Vãos (um ponto e a largura)
 
     func startVao(_ categoria: String) {
         guard let frame = arView.session.currentFrame else { return }
-        var passos: [VaoDraft.Passo] = [.ombreira1, .ombreira2]
-        if categoria == "janela" { passos.append(.peitoril) }
-        passos.append(.verga)
-        if categoria != "roupeiro" { passos.append(.parede) }
+        var passos: [VaoDraft.Passo] = [.ombreira, .largura]
+        if categoria == "porta" { passos.append(.altura) }
         draft = VaoDraft(id: "V\(vaoCount + 1)", categoria: categoria, passos: passos,
-                         ponto: currentDepthPoint(), pose: frame.camera.transform,
+                         ponto: nil, pose: frame.camera.transform,
                          timestamp: frame.timestamp, jpeg: jpegAtual(frame))
         showPasso()
     }
 
     private func textoPasso(_ passo: VaoDraft.Passo, _ cat: String) -> (String, String) {
         switch passo {
-        case .ombreira1:
-            if cat == "porta" { return ("Ombreira das dobradiças", "Aponte ao aro do lado das dobradiças, a meia altura, e toque em Marcar.") }
-            if cat == "janela" { return ("Uma ombreira", "Aponte à parede ou ao aro, não ao vidro. Se for de batente, comece pelo lado das dobradiças.") }
-            return ("Uma ombreira", "Aponte a um dos lados do vão, a meia altura, e toque em Marcar.")
-        case .ombreira2:
-            return ("Outra ombreira", "Aponte ao outro lado, à mesma altura. Pode também medir a largura com o Bosch: fica logo associada.")
-        case .peitoril:
-            return ("Peitoril", "Aponte à parede ou pedra por baixo do vão. Se for até ao chão, aponte ao chão junto ao aro.")
-        case .verga:
-            return ("Verga", "Aponte à parede logo acima do vão, não à folha nem ao vidro.")
-        case .parede:
-            return ("Parede de referência", "Aponte à parede perpendicular mais próxima e toque em Marcar. Depois meça com o Bosch dessa parede até à ombreira.")
+        case .ombreira:
+            if cat == "porta" { return ("Ombreira das dobradiças", "Junto à ombreira oposta, aponte à ombreira das dobradiças e toque em Marcar.") }
+            return ("Uma ombreira", "Junto a um lado do vão, aponte ao lado oposto (aro ou parede, não o vidro) e toque em Marcar.")
+        case .largura:
+            return ("Largura", "Encoste a base do Bosch a uma ombreira e dispare para a outra.")
+        case .altura:
+            return ("Altura da porta", "Toque na altura.")
         }
     }
 
     private func showPasso(aviso: String? = nil) {
         guard let d = draft else { return }
         guard d.indice < d.passos.count else { showFolha(); return }
-        let (t, texto) = textoPasso(d.passos[d.indice], d.categoria)
+        let passo = d.passos[d.indice]
+        let (t, texto) = textoPasso(passo, d.categoria)
         let p = PainelView()
         p.add(Tema.nota("\(d.id) · \(d.categoria == "portao" ? "portão" : d.categoria) · passo \(d.indice + 1) de \(d.passos.count)"))
-        let bar = UIProgressView(progressViewStyle: .default)
-        bar.progressTintColor = Tema.laranja
-        bar.progress = Float(d.indice + 1) / Float(d.passos.count)
-        p.add(bar)
         p.add(Tema.titulo(t))
         p.add(Tema.nota(texto))
+        if let l = d.larguraBosch, passo == .ombreira { p.add(Tema.nota("Largura Bosch já registada: \(virgula(l)) m")) }
         if let aviso { let l = Tema.nota(aviso); l.textColor = .systemYellow; p.add(l) }
-        let jaMarcouParede = d.passos[d.indice] == .parede && d.parede != nil
-        if jaMarcouParede {
-            p.botao("Seguinte (dispare o Bosch antes)", cheio: true) { [weak self] in self?.avancar() }
-        } else {
-            p.botao("Marcar", cheio: true) { [weak self] in self?.marcarPasso() }
+        switch passo {
+        case .ombreira:
+            p.botao("Marcar", cheio: true) { [weak self] in self?.marcarOmbreira() }
+        case .largura:
+            var estimada = ""
+            if let w = d.larguraPosicao { estimada = " (\(virgula(w, 2)) m a confirmar)" }
+            p.botao("Sem Bosch" + estimada) { [weak self] in self?.avancar() }
+        case .altura:
+            p.grelha(["2,00", "2,10", "Outra", "Não sei"], colunas: 2) { [weak self] op in
+                if op == "Outra" { self?.pedirAltura() }
+                else {
+                    self?.draft?.altura = Double(op.replacingOccurrences(of: ",", with: "."))
+                    self?.avancar()
+                }
+            }
         }
-        let row = UIStackView()
-        row.spacing = 8
-        row.distribution = .fillEqually
-        let saltar = UIButton(type: .system)
-        saltar.configuration = Tema.botao("Saltar", cheio: false)
-        saltar.addAction(UIAction { [weak self] _ in self?.avancar() }, for: .touchUpInside)
-        let cancelar = UIButton(type: .system)
-        cancelar.configuration = Tema.botao("Cancelar", cheio: false)
-        cancelar.addAction(UIAction { [weak self] _ in self?.cancelarVao() }, for: .touchUpInside)
-        row.addArrangedSubview(saltar)
-        row.addArrangedSubview(cancelar)
-        p.add(row)
+        p.botao("Cancelar") { [weak self] in self?.cancelarVao() }
         showPanel(p)
     }
 
-    private func marcarPasso() {
-        guard var d = draft, d.indice < d.passos.count else { return }
+    private func marcarOmbreira() {
+        guard var d = draft, let frame = arView.session.currentFrame else { return }
         guard let ponto = currentDepthPoint() else { showPasso(aviso: "Sem profundidade nesse ponto (vidro?). Aponte à parede ou ao aro."); return }
-        switch d.passos[d.indice] {
-        case .ombreira1:
-            d.jambs.0 = ponto; addMarker(ponto, color: .systemGreen)
-        case .ombreira2:
-            if let a = d.jambs.0, hypot(a[0] - ponto[0], a[2] - ponto[2]) < 0.25 {
-                showPasso(aviso: "Os dois lados ficaram no mesmo sítio."); return
-            }
-            d.jambs.1 = ponto; addMarker(ponto, color: .systemRed)
-        case .peitoril:
-            d.peitoril = ponto; addMarker(ponto, color: .systemBlue)
-        case .verga:
-            d.verga = ponto; addMarker(ponto, color: .systemBlue)
-        case .parede:
-            d.parede = ponto; addMarker(ponto, color: .systemPurple)
-            draft = d
-            haptic.notificationOccurred(.success)
-            var aviso = "Parede marcada. Meça com o Bosch dessa parede até à ombreira."
-            if let w = d.parede, let dist = Self.distAoLongo(d.jambs.0, d.jambs.1, w) { aviso += " LiDAR: \(virgula(dist, 2)) m." }
-            showPasso(aviso: aviso)
-            return
-        }
-        draft = d
+        let cam = frame.camera.transform
+        d.ponto = ponto
+        d.pose = cam
+        d.timestamp = frame.timestamp
+        d.jpeg = jpegAtual(frame)
+        d.larguraPosicao = Double(hypot(cam.columns.3.x - ponto[0], cam.columns.3.z - ponto[2]))
+        addMarker(ponto, color: .systemGreen)
         haptic.notificationOccurred(.success)
+        draft = d
         avancar()
+    }
+
+    private func pedirAltura() {
+        let a = UIAlertController(title: "Altura da porta", message: "Em metros, por exemplo 2,05.", preferredStyle: .alert)
+        a.addTextField { tf in tf.keyboardType = .decimalPad }
+        a.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
+        a.addAction(UIAlertAction(title: "Guardar", style: .default) { [weak self] _ in
+            guard let self else { return }
+            let t = (a.textFields?.first?.text ?? "").replacingOccurrences(of: ",", with: ".")
+            guard let v = Double(t), v > 0.5, v < 5 else { self.showPasso(aviso: "Altura inválida."); return }
+            self.draft?.altura = v
+            self.avancar()
+        })
+        present(a, animated: true)
     }
 
     private func avancar() {
         draft?.indice += 1
+        // a largura já foi medida antes de marcar a ombreira: não voltar a pedir
+        if let d = draft, d.indice < d.passos.count, d.passos[d.indice] == .largura, d.larguraBosch != nil { draft?.indice += 1 }
         showPasso()
     }
 
@@ -235,26 +226,14 @@ extension PointCloudViewController {
         vaoCount += 1
         var v = VaoMark(id: d.id, categoria: d.categoria, tipo: tipo, dobradica: nil, abre: abre, ponto: d.ponto,
                         poseColunas: colunas(d.pose), foto: "vao_\(d.id).jpg", anchorId: nil, timestamp: d.timestamp, larguraBosch: nil)
-        v.dobradicaPonto = d.jambs.0
-        v.ombreiraPonto = d.jambs.1
-        v.peitorilPonto = d.peitoril
-        v.vergaPonto = d.verga
-        v.paredeRefPonto = d.parede
-        if let w = d.parede { v.distanciaParedeLiDAR = Self.distAoLongo(d.jambs.0, d.jambs.1, w) }
+        v.dobradicaPonto = d.ponto
+        v.larguraPosicao = d.larguraPosicao
+        v.alturaDigitada = d.altura
         var an: [String: String] = ["pose": ancorarPose(d.pose)]
         if let id = ancorar(d.ponto) { an["ponto"] = id }
-        if let id = ancorar(d.jambs.0) { an["dobradica"] = id }
-        if let id = ancorar(d.jambs.1) { an["ombreira"] = id }
-        if let id = ancorar(d.peitoril) { an["peitoril"] = id }
-        if let id = ancorar(d.verga) { an["verga"] = id }
-        if let id = ancorar(d.parede) { an["parede"] = id }
+        if let id = ancorar(d.ponto) { an["dobradica"] = id }
         v.ancoras = an
-        var largura = 0.0
-        if let a = d.jambs.0, let b = d.jambs.1 {
-            largura = Double(hypot(a[0] - b[0], a[2] - b[2]))
-            v.larguraLiDAR = largura
-        }
-        vaosFeitos.append(VaoResumo(id: d.id, categoria: d.categoria, largura: largura))
+        vaosFeitos.append(VaoResumo(id: d.id, categoria: d.categoria, largura: d.larguraBosch ?? d.larguraPosicao ?? 0))
         let jpeg = d.jpeg
         queue.async { handler.addVao(v, jpeg: jpeg) }
         closePanel()
@@ -266,7 +245,7 @@ extension PointCloudViewController {
     func startElemento(_ nome: String) {
         guard let frame = arView.session.currentFrame else { return }
         let pontos: [String: Int] = ["Pilar": 3, "Armário": 3, "Balcão": 3, "Vão de escada": 3, "Claraboia": 3, "Parede curva": 0, "Outro": 0,
-                                     "AC teto": 1, "Loiças WC": 1]
+                                     "AC teto": 1, "AC parede": 1, "Quadro elétrico": 1, "Loiças WC": 1]
         elemento = ElementoDraft(nome: nome, total: pontos[nome] ?? 2, pose: frame.camera.transform,
                                  timestamp: frame.timestamp, jpeg: jpegAtual(frame))
         showElemento()
@@ -275,9 +254,10 @@ extension PointCloudViewController {
     private func ajuda(_ nome: String) -> String {
         switch nome {
         case "Pilar": return "Retangular: três cantos à vista. Redondo: três pontos à volta."
-        case "Quadro elétrico", "AC parede": return "Dois pontos: canto inferior esquerdo e canto superior direito. Fica o tamanho e a altura ao chão."
+        case "Quadro elétrico", "AC parede": return "Um ponto no canto inferior esquerdo. A altura ao chão é calculada; o Bosch não é preciso."
         case "Armário", "Balcão": return "Três cantos: os dois da frente e um do fundo ou do topo."
-        case "AC teto", "Loiças WC": return "Um ponto sobre a peça."
+        case "AC teto": return "Aponte ao chão, por baixo do aparelho. A altura é o pé-direito."
+        case "Loiças WC": return "Um ponto sobre a peça."
         case "Parede curva": return "Pontos na base da curva, do início ao fim. Três no mínimo."
         case "Viga": return "As duas pontas da viga, pela face de baixo."
         case "Degrau sobe", "Degrau desce", "Ressalto teto": return "Duas pontas da aresta."
@@ -325,6 +305,22 @@ extension PointCloudViewController {
         queue.async { handler.addVao(v, jpeg: jpeg) }
         closePanel()
         showToast("\(id): \(e.nome) registado")
+        if e.nome == "Quadro elétrico" || e.nome == "AC parede" { pedirDimensoes(id, e.nome) }
+    }
+
+    /// Opcional: tamanho escrito à mão (não depende do Bosch).
+    private func pedirDimensoes(_ id: String, _ nome: String) {
+        let a = UIAlertController(title: "\(nome): tamanho", message: "Opcional, em centímetros.", preferredStyle: .alert)
+        a.addTextField { tf in tf.placeholder = "Largura"; tf.keyboardType = .numberPad }
+        a.addTextField { tf in tf.placeholder = "Altura"; tf.keyboardType = .numberPad }
+        a.addAction(UIAlertAction(title: "Sem medidas", style: .cancel))
+        a.addAction(UIAlertAction(title: "Guardar", style: .default) { [weak self] _ in
+            guard let self, let handler = self.handler else { return }
+            let l = a.textFields?.first?.text ?? "", h = a.textFields?.last?.text ?? ""
+            guard !l.isEmpty || !h.isEmpty else { return }
+            self.queue.async { handler.setDimensoes(id, "\(l) x \(h) cm") }
+        })
+        present(a, animated: true)
     }
 
     // MARK: - Bosch
@@ -341,12 +337,10 @@ extension PointCloudViewController {
             tipo = a.tipo; vao = a.vao; armado = nil
         } else if let d = draft {
             vao = d.id
-            let passo = d.indice < d.passos.count ? d.passos[d.indice] : .parede
-            switch passo {
-            case .parede: tipo = "distancia_parede"
-            case .peitoril, .verga: tipo = "altura_vao"
-            default: tipo = "largura_vao"
-            }
+            let passo: VaoDraft.Passo? = d.indice < d.passos.count ? d.passos[d.indice] : nil
+            let largura = passo == .ombreira || passo == .largura || (passo == nil && d.larguraBosch == nil) || (passo == .altura && m < 1.6)
+            tipo = largura ? "largura_vao" : "altura_vao"
+            if largura { draft?.larguraBosch = m } else { draft?.altura = m }
             draft?.medidas.append(id)
         } else {
             perguntar = panel == nil && presentedViewController == nil
@@ -358,6 +352,11 @@ extension PointCloudViewController {
         }
         if tipo == "livre" { medidasLivres.insert(id) }
         if perguntar { perguntarMedida(id, m) } else { showToast("\(id): \(virgula(m)) m registado") }
+        // medida recebida no passo que a pedia: segue sozinho
+        if let d = draft, vao == d.id, d.indice < d.passos.count {
+            if d.passos[d.indice] == .largura || d.passos[d.indice] == .altura { avancar() }
+            else { showPasso() }
+        }
     }
 
     private func etiquetar(_ id: String, tipo: String, vao: String?) {

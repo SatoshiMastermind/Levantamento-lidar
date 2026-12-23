@@ -2,7 +2,9 @@ import UIKit
 
 /// Fim do levantamento: nome, o que falta para a planta sair à primeira e lista por tipo de espaço.
 final class FinishViewController: UIViewController {
-    var onClose: ((String, [String: Bool], Bool) -> Void)?
+    var onClose: ((String, String, [String: Bool], Bool) -> Void)?
+    var notasGerais = ""
+    private let notasView = UITextView()
 
     private let nome: String
     private let resumo: String
@@ -32,8 +34,8 @@ final class FinishViewController: UIViewController {
     nonisolated static func faltas(vaos: [VaoMark], marks: [LaserMark], divisoes: [Divisao]) -> [String] {
         var out: [String] = []
         for v in vaos where v.categoria != "outro" {
-            if v.larguraBosch == nil { out.append("\(v.id): largura com o Bosch") }
-            if v.categoria != "roupeiro" && v.distanciaParedeBosch == nil { out.append("\(v.id): distância a uma parede (Bosch)") }
+            if v.larguraBosch == nil { out.append("\(v.id): largura sem Bosch (a confirmar)") }
+            if v.categoria == "porta" && v.alturaDigitada == nil { out.append("\(v.id): altura da porta") }
         }
         if !marks.contains(where: { $0.tipo == "pe_direito" }) { out.append("Pé-direito sem medida Bosch") }
         let livres = marks.filter { $0.tipo == "livre" && $0.pontaA == nil }.count
@@ -84,6 +86,16 @@ final class FinishViewController: UIViewController {
             stack.addArrangedSubview(b)
         }
 
+        stack.addArrangedSubview(Tema.titulo("Notas gerais", size: 17))
+        notasView.text = notasGerais
+        notasView.font = .systemFont(ofSize: 16)
+        notasView.textColor = .white
+        notasView.backgroundColor = Tema.cartao
+        notasView.layer.cornerRadius = 12
+        notasView.textContainerInset = UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8)
+        notasView.heightAnchor.constraint(equalToConstant: 110).isActive = true
+        stack.addArrangedSubview(notasView)
+
         let concluir = UIButton(type: .system)
         concluir.configuration = Tema.botao("Concluir e gravar", cheio: true)
         concluir.addAction(UIAction { [weak self] _ in self?.fechar(true) }, for: .touchUpInside)
@@ -129,6 +141,7 @@ final class FinishViewController: UIViewController {
         let n = (field.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let m = marcadas
         let done = onClose
-        dismiss(animated: true) { done?(n, m, concluir) }
+        let texto = notasView.text ?? ""
+        dismiss(animated: true) { done?(n, texto, m, concluir) }
     }
 }
