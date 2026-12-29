@@ -59,6 +59,10 @@ final class PointCloudViewController: UIViewController {
     var peMedidas: [(divisao: String, metros: Double)] = []
     var medidasLivres: Set<String> = []
     var divisaoNome = ""
+    var pedirDivisao = false
+    var valoresMedidas: [String: Double] = [:]
+    var aVerificar = false
+    var voltarFimDepoisDeIdentificar = false
 
     init(tipoEspaco: String) {
         self.tipoEspaco = tipoEspaco
@@ -482,7 +486,7 @@ final class PointCloudViewController: UIViewController {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v5.0, percurso guiado, desfazer, completar no fim, valor do medidor em grande com anular, um ponto por vao, altura digitada, notas gerais, divisoes, pe-direito, notas, elementos, posicao dos vaos a parede de referencia, nome do projeto, pontos ancorados, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v5.1, nome da divisao primeiro, cada medida identificada, aviso de ponto fora da parede, altura, peitoril, distancias e espessura, lado do puxador, faltas e incoerencias no fim, percurso guiado, desfazer, completar no fim, valor do medidor em grande com anular, um ponto por vao, altura digitada, notas gerais, divisoes, pe-direito, notas, elementos, posicao dos vaos a parede de referencia, nome do projeto, pontos ancorados, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Tipo de espaco: \(tipoEspaco)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)

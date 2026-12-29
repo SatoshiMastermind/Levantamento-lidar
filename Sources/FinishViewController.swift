@@ -34,19 +34,6 @@ final class FinishViewController: UIViewController {
         }
     }
 
-    nonisolated static func faltas(vaos: [VaoMark], marks: [LaserMark], divisoes: [Divisao]) -> [String] {
-        var out: [String] = []
-        for v in vaos where v.categoria != "outro" {
-            if v.larguraBosch == nil && v.larguraDigitada == nil { out.append("\(v.id): falta a largura") }
-            if v.categoria == "porta" && v.alturaDigitada == nil { out.append("\(v.id): altura da porta") }
-        }
-        if !marks.contains(where: { $0.tipo == "pe_direito" }) { out.append("Pé-direito sem medida Bosch") }
-        let livres = marks.filter { $0.tipo == "livre" && $0.pontaA == nil }.count
-        if livres > 0 { out.append("\(livres) medida(s) Bosch sem identificação") }
-        if divisoes.isEmpty { out.append("Nenhuma divisão identificada") }
-        return out
-    }
-
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Tema.fundo
@@ -72,14 +59,15 @@ final class FinishViewController: UIViewController {
         stack.addArrangedSubview(field)
 
         if faltas.isEmpty {
-            stack.addArrangedSubview(marcaFeito("Larguras, alturas das portas e pé-direito"))
+            stack.addArrangedSubview(marcaFeito("Vãos completos, medidas identificadas e pé-direito"))
         }
         for f in faltas {
-            let pode = f.hasSuffix("falta a largura") || f.hasSuffix("altura da porta") || f.hasPrefix("Pé-direito")
+            let pode = Self.podeCompletar(f)
             let b = UIButton(type: .system)
             var c = UIButton.Configuration.filled()
             c.title = f
-            if pode { c.subtitle = "Toque para completar" }
+            c.titleAlignment = .leading
+            if pode { c.subtitle = f.contains("confirmar") ? "Toque para corrigir" : "Toque para completar" }
             c.image = UIImage(systemName: "exclamationmark.circle.fill")
             c.imagePadding = 10
             c.baseBackgroundColor = Tema.cartao

@@ -719,6 +719,13 @@ struct VaoMark: Codable {
     var alturaDigitada: Double? = nil      // altura do vão escolhida ou escrita
     var larguraDigitada: Double? = nil     // largura escrita à mão (fita)
     var dimensoes: String? = nil           // tamanho escrito à mão (quadro, AC)
+    var peitoril: Double? = nil            // altura do peitoril (0 = até ao chão)
+    var distanciaEsquerda: Double? = nil   // vão → canto esquerdo, visto de frente
+    var distanciaDireita: Double? = nil    // vão → canto direito
+    var espessuraParede: Double? = nil
+    var ladoPuxador: String? = nil         // "esquerda"/"direita", visto por quem marcou
+    var ladoPontoMarcado: String? = nil    // ombreira apontada: "esquerda"
+    var pontoForaDaParede: Bool? = nil     // aviso aceite com «Manter assim»
 }
 
 /// Delegate da sessão AR do modo HD (fila própria, fora da thread principal).
@@ -750,6 +757,10 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
         if m.tipo == "largura_vao" { vaos[i].larguraBosch = m.metros }
         if m.tipo == "distancia_parede" { vaos[i].distanciaParedeBosch = m.metros }
         if m.tipo == "altura_vao" { vaos[i].alturaDigitada = m.metros }
+        if m.tipo == "peitoril" { vaos[i].peitoril = m.metros }
+        if m.tipo == "distancia_esq" { vaos[i].distanciaEsquerda = m.metros }
+        if m.tipo == "distancia_dir" { vaos[i].distanciaDireita = m.metros }
+        if m.tipo == "espessura" { vaos[i].espessuraParede = m.metros }
     }
 
     /// No fim: substitui os pontos e poses pelas posições finais das respetivas âncoras (deriva e bússola corrigidas).
@@ -815,6 +826,10 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
         if vaos[i].larguraBosch == metros { vaos[i].larguraBosch = nil }
         if vaos[i].distanciaParedeBosch == metros { vaos[i].distanciaParedeBosch = nil }
         if vaos[i].alturaDigitada == metros { vaos[i].alturaDigitada = nil }
+        if vaos[i].peitoril == metros { vaos[i].peitoril = nil }
+        if vaos[i].distanciaEsquerda == metros { vaos[i].distanciaEsquerda = nil }
+        if vaos[i].distanciaDireita == metros { vaos[i].distanciaDireita = nil }
+        if vaos[i].espessuraParede == metros { vaos[i].espessuraParede = nil }
     }
 
     func removeVao(_ id: String) {
@@ -824,12 +839,25 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
         vaos.remove(at: i)
     }
 
-    func setLargura(_ id: String, _ v: Double) {
-        if let i = vaos.firstIndex(where: { $0.id == id }) { vaos[i].larguraDigitada = v }
+    /// Valor escrito ou escolhido no ecrã (substitui uma leitura anterior do medidor).
+    func setValor(_ id: String, _ tipo: String, _ v: Double) {
+        guard let i = vaos.firstIndex(where: { $0.id == id }) else { return }
+        for k in marks.indices where marks[k].vao == id && marks[k].tipo == tipo { marks[k].tipo = "anulada"; marks[k].vao = nil }
+        switch tipo {
+        case "largura_vao": vaos[i].larguraBosch = nil; vaos[i].larguraDigitada = v
+        case "altura_vao": vaos[i].alturaDigitada = v
+        case "peitoril": vaos[i].peitoril = v
+        case "distancia_esq": vaos[i].distanciaEsquerda = v
+        case "distancia_dir": vaos[i].distanciaDireita = v
+        case "espessura": vaos[i].espessuraParede = v
+        default: break
+        }
     }
 
-    func setAltura(_ id: String, _ v: Double) {
-        if let i = vaos.firstIndex(where: { $0.id == id }) { vaos[i].alturaDigitada = v }
+    func setPuxador(_ id: String, _ lado: String) {
+        guard let i = vaos.firstIndex(where: { $0.id == id }) else { return }
+        vaos[i].ladoPuxador = lado
+        vaos[i].dobradica = lado == "esquerda" ? "direita" : "esquerda"
     }
 
     func setDimensoes(_ id: String, _ texto: String) {

@@ -42,9 +42,22 @@ extension PointCloudViewController {
         bottomBar.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let p = PainelView()
         p.add(indicadorPassos(etapa.rawValue))
-        if etapa == .altura { armado = (tipo: "pe_direito", vao: nil) } else { armado = nil }
+        let temPe = peMedidas.contains { $0.divisao == divisaoNome }
+        if etapa == .altura && !temPe { armado = (tipo: "pe_direito", vao: nil) } else { armado = nil }
+        if !medidasLivres.isEmpty {
+            let n = medidasLivres.count
+            p.botao("⚠︎ \(n) medida\(n == 1 ? "" : "s") por identificar") { [weak self] in self?.perguntarProxima() }
+        }
 
         switch etapa {
+        case .paredes where divisaoNome.isEmpty || pedirDivisao:
+            p.add(Tema.titulo("Como se chama esta divisão?"))
+            p.add(Tema.nota("Escolha o nome antes de medir."))
+            p.grelha(Self.nomesDivisao, colunas: 3) { [weak self] nome in self?.escolherDivisao(nome) }
+            if !divisaoNome.isEmpty {
+                p.botao("Voltar") { [weak self] in self?.pedirDivisao = false; self?.irPara(.altura) }
+            }
+
         case .paredes:
             p.add(Tema.titulo("Ande devagar à volta da divisão"))
             p.add(Tema.nota("Aponte às paredes. A app avisa se faltar alguma."))
@@ -86,14 +99,14 @@ extension PointCloudViewController {
             }
             p.botao("Terminar", cheio: true) { [weak self] in self?.finishTapped() }
             p.add(linhaBotoes([("Há outra divisão", { [weak self] in
+                self?.pedirDivisao = true
                 self?.irPara(.paredes)
-                self?.divisaoTapped()
             }), ("Voltar atrás", { [weak self] in self?.irPara(.portas) })]))
         }
         bottomBar.addArrangedSubview(p)
     }
 
-    private func linhaBotoes(_ botoes: [(String, () -> Void)]) -> UIStackView {
+    func linhaBotoes(_ botoes: [(String, () -> Void)]) -> UIStackView {
         let linha = UIStackView()
         linha.spacing = 8
         linha.distribution = .fillEqually
@@ -125,47 +138,6 @@ extension PointCloudViewController {
             self.mostrarGuia()
         })
         present(a, animated: true)
-    }
-
-    /// A partir do ecrã final: completar logo uma medida em falta.
-    func completar(_ falta: String) {
-        let id = String(falta.split(separator: ":").first ?? "")
-        if falta.hasSuffix("falta a largura") {
-            let p = PainelView()
-            p.add(Tema.titulo("Meça a largura de \(id)"))
-            p.add(Tema.nota("Encoste o fundo do medidor a um lado e carregue no botão dele."))
-            if laser.state != .ready {
-                p.botao("Ligar o medidor", cheio: true) { [weak self] in self?.laser.connect() }
-            }
-            p.botao("Escrever medida") { [weak self] in
-                self?.pedirNumero("Largura de \(id)", exemplo: "0,90", minimo: 0.2, maximo: 15) { v in
-                    guard let self, let handler = self.handler else { return }
-                    self.queue.async { handler.setLargura(id, v) }
-                    self.closePanel()
-                    self.finishTapped()
-                }
-            }
-            p.botao("Cancelar") { [weak self] in self?.closePanel() }
-            showPanel(p)
-            armado = ("largura_vao", id)
-        } else if falta.hasSuffix("altura da porta") {
-            let p = PainelView()
-            p.add(Tema.titulo("Altura de \(id)"))
-            p.grelha(["2,00", "2,10", "Outra"], colunas: 3) { [weak self] op in
-                let guardar: (Double) -> Void = { v in
-                    guard let self, let handler = self.handler else { return }
-                    self.queue.async { handler.setAltura(id, v) }
-                    self.closePanel()
-                    self.finishTapped()
-                }
-                if op == "Outra" { self?.pedirNumero("Altura de \(id)", exemplo: "2,05", minimo: 0.5, maximo: 5, guardar) }
-                else if let v = Double(op.replacingOccurrences(of: ",", with: ".")) { guardar(v) }
-            }
-            p.botao("Cancelar") { [weak self] in self?.closePanel() }
-            showPanel(p)
-        } else if falta.hasPrefix("Pé-direito") {
-            irPara(.altura)
-        }
     }
 
     func pedirNumero(_ titulo: String, exemplo: String, minimo: Double, maximo: Double, _ guardar: @escaping (Double) -> Void) {
