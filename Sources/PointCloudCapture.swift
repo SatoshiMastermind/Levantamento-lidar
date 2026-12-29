@@ -23,6 +23,11 @@ final class AnchoredCloud {
         let initial: simd_float4x4
         let created: TimeInterval
         var voxels: [Int64: Voxel] = [:]
+        /// Depois de gravada em disco (ancoras.bin) a memória é libertada.
+        var emDisco = false
+        var offset = 0          // registos antes deste no ficheiro
+        var total = 0           // registos gravados
+        var troco = 0           // muda quando se continua depois de perder a posição
         init(id: UUID, initial: simd_float4x4, created: TimeInterval) {
             self.id = id; self.initial = initial; self.created = created
         }
@@ -64,6 +69,19 @@ final class AnchoredCloud {
     private(set) var keyframes: [Keyframe] = []
     private var current: Keyframe?
     var currentKeyframeId: UUID? { current?.id }
+    /// Ficheiro onde as âncoras já fechadas são gravadas durante a medição (nil = tudo em memória).
+    var ficheiroAncoras: URL?
+    private var escrita: FileHandle?
+    private var registosEmDisco = 0
+    private var troco = 0
+    /// Intervalo mínimo entre leituras; aumenta quando o iPhone aquece.
+    var intervalo: TimeInterval = 0.2
+    /// Cópia leve (10 cm) para o mapa e para verificar pontos, sem percorrer a nuvem toda.
+    private var leve: [Int64: SIMD3<Float>] = [:]
+    private(set) var celulasMapa: Set<SIMD2<Int32>> = []
+    private(set) var percurso: [SIMD2<Float>] = []
+    /// Direção do norte no referencial do mundo (x, z), medida pela bússola sem rodar o mundo.
+    var norteMundo: SIMD2<Float>?
     private(set) var stats = Stats()
     private(set) var photos: [[String: Any]] = []
 
@@ -114,7 +132,7 @@ final class AnchoredCloud {
 
     func process(_ frame: ARFrame) {
         guard case .normal = frame.camera.trackingState else { return }
-        if frame.timestamp - lastTimestamp < 0.12 { return }
+        if frame.timestamp - lastTimestamp < intervalo { return }
         let camT = frame.camera.transform
         if let last = lastTransform {
             let dt = Float(frame.timestamp - lastTimestamp)
@@ -137,6 +155,8 @@ final class AnchoredCloud {
         if current == nil || Self.moved(current!.initial, camT, dist: keyframeDistance, angleDeg: keyframeAngle) {
             let anchor = ARAnchor(name: "kf", transform: camT)
             let kf = Keyframe(id: anchor.identifier, initial: camT, created: frame.timestamp)
+            kf.troco = troco
+            gravarEmDisco(current)
             keyframes.append(kf)
             current = kf
             stats.keyframes = keyframes.count
@@ -210,6 +230,10 @@ final class AnchoredCloud {
                     vx.b += Y + 1.772 * Cb
                     vx.n += 1
                     kf.voxels[k] = vx
+                    if good % 4 == 0 {
+                        let w4 = camT * SIMD4<Float>(xc, yc, -dc, 1)
+                        juntarLeve(SIMD3<Float>(w4.x, w4.y, w4.z), alturaCamara: camT.columns.3.y)
+                    }
                 }
                 u += pixelStride
             }
@@ -218,7 +242,9 @@ final class AnchoredCloud {
         stats.frames += 1
         stats.goodDepthRatio = total > 0 ? Float(good) / Float(total) : 0
         if stats.frames % 10 == 0 {
-            stats.points = keyframes.reduce(0) { $0 + $1.voxels.count }
+            stats.points = keyframes.reduce(0) { $0 + ($1.emDisco ? $1.total : $1.voxels.count) }
+            let c = SIMD2<Float>(camT.columns.3.x, camT.columns.3.z)
+            if percurso.last.map({ simd_distance($0, c) > 0.25 }) ?? true { percurso.append(c) }
         }
 
         if photoFolder != nil,
@@ -250,6 +276,89 @@ final class AnchoredCloud {
         stats.photos = photos.count
     }
 
+    // MARK: - Gravação durante a medição
+
+    private func juntarLeve(_ p: SIMD3<Float>, alturaCamara: Float) {
+        let k = Self.key(p, 0.1)
+        if leve[k] != nil { return }
+        leve[k] = p
+        let h = p.y - alturaCamara
+        if h > -1.1 && h < 0.5 { celulasMapa.insert(SIMD2<Int32>(Int32((p.x / 0.1).rounded(.down)), Int32((p.z / 0.1).rounded(.down)))) }
+    }
+
+    func pontosLeves() -> [SIMD3<Float>] { Array(leve.values) }
+
+    /// Continuar depois de perder a posição: o que vem a seguir fica marcado como outro troço.
+    func novoTroco() { gravarEmDisco(current); current = nil; troco += 1; lastTransform = nil }
+
+    /// Fecha a âncora atual (usado quando a posição se perde).
+    func fecharAncora() { gravarEmDisco(current); current = nil }
+
+    private func registos(_ voxels: [Int64: Voxel]) -> Data {
+        var buf = Data()
+        buf.reserveCapacity(voxels.count * 19)
+        for (_, v) in voxels {
+            let n = Float(v.n)
+            var x = v.sx / n, y = v.sy / n, z = v.sz / n
+            withUnsafeBytes(of: &x) { buf.append(contentsOf: $0) }
+            withUnsafeBytes(of: &y) { buf.append(contentsOf: $0) }
+            withUnsafeBytes(of: &z) { buf.append(contentsOf: $0) }
+            buf.append(UInt8(max(0, min(255, (v.r / n).rounded()))))
+            buf.append(UInt8(max(0, min(255, (v.g / n).rounded()))))
+            buf.append(UInt8(max(0, min(255, (v.b / n).rounded()))))
+            var cnt = v.n.littleEndian
+            withUnsafeBytes(of: &cnt) { buf.append(contentsOf: $0) }
+        }
+        return buf
+    }
+
+    private func gravarEmDisco(_ kf: Keyframe?) {
+        guard let kf, !kf.emDisco, !kf.voxels.isEmpty, let url = ficheiroAncoras else { return }
+        if escrita == nil {
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            escrita = try? FileHandle(forWritingTo: url)
+        }
+        guard let h = escrita else { return }
+        do { try h.write(contentsOf: registos(kf.voxels)) } catch {
+            // sem espaço: mantém em memória e repõe o fim do ficheiro
+            try? h.truncate(atOffset: UInt64(registosEmDisco * 19))
+            return
+        }
+        kf.offset = registosEmDisco
+        kf.total = kf.voxels.count
+        kf.emDisco = true
+        registosEmDisco += kf.total
+        kf.voxels = [:]
+    }
+
+    /// Índice das âncoras para o rascunho. A âncora ainda aberta é fechada se tiver mais de `maxIdade` s.
+    func indiceRascunho() -> [[String: Any]] {
+        keyframes.filter { $0.emDisco }.map { kf in
+            ["id": kf.id.uuidString, "inicial": [kf.initial.columns.0, kf.initial.columns.1, kf.initial.columns.2, kf.initial.columns.3].map { [$0.x, $0.y, $0.z, $0.w] },
+             "offset": kf.offset, "pontos": kf.total, "troco": kf.troco]
+        }
+    }
+
+    var fotosRascunho: [[String: Any]] { photos }
+
+    /// Reconstrói a nuvem a partir de um rascunho (levantamento interrompido).
+    func restaurar(indice: [[String: Any]], fotos: [[String: Any]], ficheiro: URL) {
+        ficheiroAncoras = ficheiro
+        for e in indice {
+            guard let s = e["id"] as? String, let id = UUID(uuidString: s),
+                  let m = e["inicial"] as? [[Double]], m.count == 4,
+                  let offset = e["offset"] as? Int, let total = e["pontos"] as? Int else { continue }
+            func c(_ i: Int) -> SIMD4<Float> { SIMD4<Float>(Float(m[i][0]), Float(m[i][1]), Float(m[i][2]), Float(m[i][3])) }
+            let kf = Keyframe(id: id, initial: simd_float4x4(c(0), c(1), c(2), c(3)), created: 0)
+            kf.emDisco = true; kf.offset = offset; kf.total = total; kf.troco = e["troco"] as? Int ?? 0
+            keyframes.append(kf)
+        }
+        photos = fotos
+        stats.keyframes = keyframes.count
+        stats.photos = fotos.count
+        stats.points = keyframes.reduce(0) { $0 + $1.total }
+    }
+
     // MARK: - Fusão final com as âncoras corrigidas
 
     struct DriftReport: Codable {
@@ -264,17 +373,25 @@ final class AnchoredCloud {
     func finalize(anchors: [ARAnchor], writePLYTo url: URL, keyframesTo kfFolder: URL? = nil) throws -> DriftReport {
         var finalT: [UUID: simd_float4x4] = [:]
         for a in anchors { finalT[a.identifier] = a.transform }
+        return try finalize(transforms: finalT, writePLYTo: url, keyframesTo: kfFolder)
+    }
+
+    func finalize(transforms finalT: [UUID: simd_float4x4], writePLYTo url: URL, keyframesTo kfFolder: URL? = nil) throws -> DriftReport {
+        for kf in keyframes { gravarEmDisco(kf) }
+        try? escrita?.close(); escrita = nil
+        leve = [:]; celulasMapa = []
 
         // Pontos de cada âncora em separado (coordenadas locais + poses), para correção de deriva fora do iPhone.
         var kfHandle: FileHandle? = nil
         var kfIndex: [[String: Any]] = []
         var kfOffset = 0
-        if let kfFolder {
+        if ficheiroAncoras == nil, let kfFolder {
             let bin = kfFolder.appendingPathComponent("ancoras.bin")
             FileManager.default.createFile(atPath: bin.path, contents: nil)
             kfHandle = try? FileHandle(forWritingTo: bin)
         }
-        defer { try? kfHandle?.close() }
+        let leitura = ficheiroAncoras.flatMap { try? FileHandle(forReadingFrom: $0) }
+        defer { try? kfHandle?.close(); try? leitura?.close() }
         func cols(_ t: simd_float4x4) -> [[Float]] { [t.columns.0, t.columns.1, t.columns.2, t.columns.3].map { [$0.x, $0.y, $0.z, $0.w] } }
 
         var global: [Int64: Voxel] = [:]
@@ -284,38 +401,47 @@ final class AnchoredCloud {
             let T1: simd_float4x4
             if let t = finalT[kf.id] { T1 = t; found += 1 } else { T1 = kf.initial }
             corrections.append(Double(simd_length(Self.position(T1) - Self.position(kf.initial))) * 100)
-            if let h = kfHandle {
-                var buf = Data()
-                buf.reserveCapacity(kf.voxels.count * 19)
-                for (_, v) in kf.voxels {
-                    let n = Float(v.n)
-                    var x = v.sx / n, y = v.sy / n, z = v.sz / n
-                    withUnsafeBytes(of: &x) { buf.append(contentsOf: $0) }
-                    withUnsafeBytes(of: &y) { buf.append(contentsOf: $0) }
-                    withUnsafeBytes(of: &z) { buf.append(contentsOf: $0) }
-                    buf.append(UInt8(max(0, min(255, (v.r / n).rounded()))))
-                    buf.append(UInt8(max(0, min(255, (v.g / n).rounded()))))
-                    buf.append(UInt8(max(0, min(255, (v.b / n).rounded()))))
-                    var cnt = v.n.littleEndian
-                    withUnsafeBytes(of: &cnt) { buf.append(contentsOf: $0) }
-                }
-                h.write(buf)
-                kfIndex.append(["id": kf.id.uuidString, "inicial": cols(kf.initial), "final": cols(T1),
-                                "offset": kfOffset, "pontos": kf.voxels.count])
-                kfOffset += kf.voxels.count
-            }
-            for (_, v) in kf.voxels {
-                let n = Float(v.n)
-                let w4 = T1 * SIMD4<Float>(v.sx / n, v.sy / n, v.sz / n, 1)
+            func juntar(_ x: Float, _ y: Float, _ z: Float, _ r: Float, _ g0: Float, _ b: Float, _ cnt: UInt32) {
+                let n = Float(cnt)
+                let w4 = T1 * SIMD4<Float>(x, y, z, 1)
                 let p = SIMD3<Float>(w4.x, w4.y, w4.z)
+                guard p.x.isFinite, p.y.isFinite, p.z.isFinite else { return }
                 let k = Self.key(p, outputVoxel)
                 var g = global[k] ?? Voxel()
                 g.sx += p.x * n; g.sy += p.y * n; g.sz += p.z * n
-                g.r += v.r; g.g += v.g; g.b += v.b
-                g.n += v.n
+                g.r += r * n; g.g += g0 * n; g.b += b * n
+                g.n += cnt
                 global[k] = g
             }
-            kf.voxels.removeAll(keepingCapacity: false)   // liberta memória à medida que funde
+            var quantos = kf.voxels.count
+            if kf.emDisco {
+                quantos = 0
+                autoreleasepool {
+                    guard let leitura, (try? leitura.seek(toOffset: UInt64(kf.offset * 19))) != nil,
+                          let data = try? leitura.read(upToCount: kf.total * 19) else { return }
+                    quantos = data.count / 19
+                    data.withUnsafeBytes { (b: UnsafeRawBufferPointer) in
+                        for i in 0..<quantos {
+                            let o = i * 19
+                            juntar(b.loadUnaligned(fromByteOffset: o, as: Float.self),
+                                   b.loadUnaligned(fromByteOffset: o + 4, as: Float.self),
+                                   b.loadUnaligned(fromByteOffset: o + 8, as: Float.self),
+                                   Float(b[o + 12]), Float(b[o + 13]), Float(b[o + 14]),
+                                   max(1, UInt32(littleEndian: b.loadUnaligned(fromByteOffset: o + 15, as: UInt32.self))))
+                        }
+                    }
+                }
+            } else {
+                kfHandle?.write(registos(kf.voxels))
+                for (_, v) in kf.voxels {
+                    let n = Float(v.n)
+                    juntar(v.sx / n, v.sy / n, v.sz / n, v.r / n, v.g / n, v.b / n, v.n)
+                }
+                kf.voxels = [:]
+            }
+            kfIndex.append(["id": kf.id.uuidString, "inicial": cols(kf.initial), "final": cols(T1),
+                            "offset": kf.emDisco ? kf.offset : kfOffset, "pontos": quantos, "troco": kf.troco])
+            kfOffset += quantos
         }
         if let kfFolder {
             let meta: [String: Any] = ["formato": "registo de 19 bytes: x,y,z float32 LE (locais da ancora), r,g,b uint8, leituras uint32 LE",
@@ -325,7 +451,7 @@ final class AnchoredCloud {
             }
         }
         try Self.writePLY(global, voxelSize: outputVoxel, to: url)
-        lastCAD = try? Self.writeLAS(global, to: url.deletingLastPathComponent().appendingPathComponent("nuvem_CAD.las"))
+        lastCAD = try? Self.writeLAS(global, to: url.deletingLastPathComponent().appendingPathComponent("nuvem_CAD.las"), norteMundo: norteMundo)
         stats.points = global.count
         let mean = corrections.isEmpty ? 0 : corrections.reduce(0, +) / Double(corrections.count)
         return DriftReport(keyframes: keyframes.count, correcaoMediaCm: (mean * 10).rounded() / 10,
@@ -429,7 +555,7 @@ final class AnchoredCloud {
     }
 
     /// Medidas do Bosch (origem e direção do telemóvel, deriva corrigida) no referencial do LAS, em JSON.
-    func boschForViewer(_ marks: [LaserMark], anchors: [ARAnchor]) -> String {
+    func boschForViewer(_ marks: [LaserMark], transforms: [UUID: simd_float4x4]) -> String {
         guard let x = Self.lastXform, !marks.isEmpty else { return "[]" }
         var out: [[String: Any]] = []
         for m in marks {
@@ -438,8 +564,8 @@ final class AnchoredCloud {
             var pose = simd_float4x4(SIMD4<Float>(c[0][0], c[0][1], c[0][2], c[0][3]), SIMD4<Float>(c[1][0], c[1][1], c[1][2], c[1][3]),
                                      SIMD4<Float>(c[2][0], c[2][1], c[2][2], c[2][3]), SIMD4<Float>(c[3][0], c[3][1], c[3][2], c[3][3]))
             if m.corrigido != true, let aid = m.anchorId, let kf = keyframes.first(where: { $0.id.uuidString == aid }),
-               let a = anchors.first(where: { $0.identifier == kf.id }) {
-                pose = a.transform * kf.initial.inverse * pose
+               let a = transforms[kf.id] {
+                pose = a * kf.initial.inverse * pose
             }
             let o = pose.columns.3, d = -pose.columns.2
             func plan(_ px: Float, _ pz: Float) -> (Double, Double) {
@@ -462,7 +588,7 @@ final class AnchoredCloud {
     }
 
     @discardableResult
-    static func writeLAS(_ voxels: [Int64: Voxel], to url: URL) throws -> ([SIMD3<Float>], [SIMD3<UInt16>]) {
+    static func writeLAS(_ voxels: [Int64: Voxel], to url: URL, norteMundo: SIMD2<Float>? = nil) throws -> ([SIMD3<Float>], [SIMD3<UInt16>]) {
         var pts: [SIMD3<Float>] = []
         var cols: [SIMD3<UInt16>] = []
         pts.reserveCapacity(voxels.count); cols.reserveCapacity(voxels.count)
@@ -517,11 +643,12 @@ final class AnchoredCloud {
             a += 0.25
         }
         let t = bestAng * .pi / 180, c = cos(t), sn = sin(t)
-        // Norte (mundo -Z, alinhamento gravityAndHeading) no referencial da planta: (-sin, cos)
-        let nx = -Double(sn), ny = Double(c)
+        // Norte (medido pela bússola) no referencial da planta
+        let m = norteMundo ?? SIMD2<Float>(0, -1)
+        let nx = Double(m.x * c + m.y * sn), ny = -Double(-m.x * sn + m.y * c)
         var az = atan2(nx, ny) * 180 / .pi; if az < 0 { az += 360 }
         let norte: [String: Any] = ["norte_planta_xy": [nx, ny], "angulo_desde_eixo_Y_graus": az,
-                                    "nota": "Seta do norte no referencial do nuvem_CAD.las / DXF. Bússola do iPhone: confirmar no local."]
+                                    "nota": norteMundo == nil ? "Sem leitura da bússola: norte NÃO determinado." : "Seta do norte no referencial do nuvem_CAD.las / DXF. Bússola do iPhone: confirmar no local."]
         if let nd = try? JSONSerialization.data(withJSONObject: norte, options: [.prettyPrinted]) {
             try? nd.write(to: url.deletingLastPathComponent().appendingPathComponent("norte.json"))
         }
@@ -764,9 +891,9 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
     }
 
     /// No fim: substitui os pontos e poses pelas posições finais das respetivas âncoras (deriva e bússola corrigidas).
-    func applyFinalAnchors(_ anchors: [ARAnchor]) {
+    func applyFinalAnchors(_ transforms: [UUID: simd_float4x4]) {
         var T: [String: simd_float4x4] = [:]
-        for a in anchors { T[a.identifier.uuidString] = a.transform }
+        for (id, t) in transforms { T[id.uuidString] = t }
         applyFinalExtras(T)
         func pos(_ id: String?) -> [Float]? { id.flatMap { T[$0] }.map { [$0.columns.3.x, $0.columns.3.y, $0.columns.3.z] } }
         func cols(_ t: simd_float4x4) -> [[Float]] { [t.columns.0, t.columns.1, t.columns.2, t.columns.3].map { [$0.x, $0.y, $0.z, $0.w] } }
@@ -809,6 +936,10 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
                 notas[i].poseColunas = [tp.columns.0, tp.columns.1, tp.columns.2, tp.columns.3].map { [$0.x, $0.y, $0.z, $0.w] }
             }
         }
+    }
+
+    func restaurar(vaos: [VaoMark], marks: [LaserMark], divisoes: [Divisao], notas: [Nota]) {
+        self.vaos = vaos; self.marks = marks; self.divisoes = divisoes; self.notas = notas
     }
 
     /// Chamar na fila do delegate. Grava a foto do momento da marcação.
@@ -902,10 +1033,12 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
     }
     weak var session: ARSession?
     var capturing = true                         // alterado apenas na fila do delegate
-    var onStatus: ((String?, AnchoredCloud.Stats) -> Void)?
-    var onMeshAnchors: (([ARMeshAnchor]) -> Void)?
+    var onStatus: ((String?, AnchoredCloud.Stats, Bool, Bool) -> Void)?
+    var vigia = VigiaPosicao()
+    let bussola = Bussola()
+    private(set) var transformacoes: [UUID: simd_float4x4] = [:]
+    private var ultimaGravacao: TimeInterval = 0
     var onError: ((Error) -> Void)?
-    private var lastMeshPush: TimeInterval = 0
     private var lastStatusPush: TimeInterval = 0
 
     init(cloud: AnchoredCloud) {
@@ -917,18 +1050,36 @@ final class LiDARSessionHandler: NSObject, ARSessionDelegate {
     }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        saveMarks(frame)
-        if capturing { cloud.process(frame) }
         let t = frame.timestamp
-        if t - lastStatusPush > 0.4 {
-            lastStatusPush = t
-            onStatus?(captureWarning(tracking: frame.camera.trackingState, stats: cloud.stats), cloud.stats)
+        saveMarks(frame)
+        var normal = false, relocalizar = false
+        switch frame.camera.trackingState {
+        case .normal: normal = true
+        case .limited(.relocalizing): relocalizar = true
+        default: break
         }
-        if t - lastMeshPush > 1.0 {
-            lastMeshPush = t
-            onMeshAnchors?(frame.anchors.compactMap { $0 as? ARMeshAnchor })
+        let antes = vigia.perdido
+        vigia.atualizar(posicao: AnchoredCloud.position(frame.camera.transform), t: t, normal: normal, relocalizar: relocalizar)
+        if vigia.perdido && !antes { cloud.fecharAncora() }
+        let calor = ProcessInfo.processInfo.thermalState
+        cloud.intervalo = calor == .serious || calor == .critical ? 0.4 : 0.2
+        if capturing && !vigia.perdido { cloud.process(frame) }
+        if t - lastStatusPush > 0.5 {
+            lastStatusPush = t
+            var aviso = captureWarning(tracking: frame.camera.trackingState, stats: cloud.stats)
+            if calor == .serious { aviso = aviso ?? "iPhone quente: a app abrandou. Se puder, termine em breve." }
+            onStatus?(aviso, cloud.stats, vigia.perdido, calor == .critical)
+        }
+        if t - ultimaGravacao > 3 {
+            ultimaGravacao = t
+            bussola.amostrar(camara: frame.camera.transform)
+            cloud.norteMundo = bussola.norteMundo
+            for a in frame.anchors { transformacoes[a.identifier] = a.transform }
+            gravarRascunho()
         }
     }
+
+    func sessionShouldAttemptRelocalization(_ session: ARSession) -> Bool { true }
 
     func session(_ session: ARSession, didFailWithError error: Error) {
         onError?(error)

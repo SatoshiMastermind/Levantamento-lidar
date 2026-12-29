@@ -106,12 +106,50 @@ final class StartViewController: UIViewController {
         present(ajuda, animated: true)
     }
 
+    private func recuperar(_ pasta: URL, botao: UIButton) {
+        botao.isEnabled = false
+        botao.configuration?.showsActivityIndicator = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var resultado: ExportResult?
+            if let r = LiDARSessionHandler.recuperar(pasta) {
+                resultado = GravarLevantamento.gravar(handler: r.0, folder: pasta, transforms: r.1, nome: "",
+                                                      tipoEspaco: "Habitação", checklist: [:], notasGerais: "",
+                                                      loopClosed: false, recuperado: true)
+            }
+            let gravado = resultado
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.montarLista()
+                guard let resultado = gravado else {
+                    let a = UIAlertController(title: "Não foi possível recuperar", message: "O rascunho está incompleto.", preferredStyle: .alert)
+                    a.addAction(UIAlertAction(title: "OK", style: .default))
+                    self.present(a, animated: true)
+                    return
+                }
+                let partilha = UIActivityViewController(activityItems: resultado.shareItems, applicationActivities: nil)
+                partilha.popoverPresentationController?.sourceView = self.view
+                self.present(partilha, animated: true)
+            }
+        }
+    }
+
     private func montarLista() {
         lista.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let todos = (try? FileManager.default.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil)) ?? []
         let espacos = todos.filter { FileManager.default.fileExists(atPath: $0.appendingPathComponent("nuvem_3D.html").path) }
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
+        let porRecuperar = todos.filter {
+            FileManager.default.fileExists(atPath: $0.appendingPathComponent(LiDARSessionHandler.nomeRascunho).path) &&
+            !FileManager.default.fileExists(atPath: $0.appendingPathComponent("nuvem_3D.html").path)
+        }.sorted { $0.lastPathComponent > $1.lastPathComponent }
+        for pasta in porRecuperar.prefix(3) {
+            let data = pasta.lastPathComponent.replacingOccurrences(of: "NuvemHD_", with: "").replacingOccurrences(of: "_", with: " ")
+            let b = UIButton(type: .system)
+            b.configuration = Tema.botao("Recuperar levantamento interrompido\n\(data)", cheio: true)
+            b.addAction(UIAction { [weak self] _ in self?.recuperar(pasta, botao: b) }, for: .touchUpInside)
+            lista.addArrangedSubview(b)
+        }
         guard !espacos.isEmpty else { return }
 
         lista.addArrangedSubview(Tema.titulo("Os meus espaços", size: 20))

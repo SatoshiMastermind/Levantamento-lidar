@@ -10,7 +10,6 @@ final class PointCloudViewController: UIViewController {
     var etapa: Etapa = .paredes
     var feitos: [Feito] = []
     var bolasAtuais: [AnchorEntity] = []
-    var zonasAbertas = 0
     var voltarFim: DispatchWorkItem?
     var nomeProjeto = ""
     var notasGerais = ""
@@ -20,7 +19,6 @@ final class PointCloudViewController: UIViewController {
     var handler: LiDARSessionHandler?
     private var folder: URL?
     let queue = DispatchQueue(label: "pt.levantamento.nuvem", qos: .userInitiated)
-    private let overlay = MeshOverlay()
     var paused = false
     private var started = false
 
@@ -32,14 +30,15 @@ final class PointCloudViewController: UIViewController {
     let pauseButton = UIButton(type: .system)
     private let cancelButton = UIButton(type: .system)
     private let mapButton = UIButton(type: .custom)
-    private let mapWarning = PaddedLabel()
     let bottomBar = UIStackView()
     private let spinner = UIActivityIndicatorView(style: .large)
     private let toast = PaddedLabel()
     let laser = BoschLaser.shared
     private let crosshair = UIView()
     private let lostBanner = PaddedLabel()
-    private var notNormalSince: Date?
+    private let continuarButton = UIButton(type: .system)
+    private var perdidoDesde: Date?
+    private var parouPorCalor = false
     let haptic = UINotificationFeedbackGenerator()
     private var coverTimer: Timer?
     private var coverBusy = false
@@ -88,16 +87,17 @@ final class PointCloudViewController: UIViewController {
 
         arView = ARView(frame: view.bounds, cameraMode: .ar, automaticallyConfigureSession: false)
         arView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        arView.scene.addAnchor(overlay.root)
+        // desenhar o mínimo: menos calor
+        arView.renderOptions = [.disablePersonOcclusion, .disableDepthOfField, .disableMotionBlur, .disableHDR,
+                                .disableFaceMesh, .disableAREnvironmentLighting, .disableCameraGrain, .disableGroundingShadows]
+        arView.contentScaleFactor = 1.5
         view.addSubview(arView)
 
         if let handler {
             handler.session = arView.session
-            handler.onStatus = { [weak self] warning, stats in
-                DispatchQueue.main.async { self?.showStatus(warning: warning, stats: stats) }
-            }
-            handler.onMeshAnchors = { [weak self] anchors in
-                DispatchQueue.main.async { self?.overlay.update(anchors) }
+            handler.cloud.ficheiroAncoras = folder?.appendingPathComponent("ancoras.bin")
+            handler.onStatus = { [weak self] warning, stats, perdido, muitoQuente in
+                DispatchQueue.main.async { self?.showStatus(warning: warning, stats: stats, perdido: perdido, muitoQuente: muitoQuente) }
             }
             handler.onError = { [weak self] err in
                 DispatchQueue.main.async { self?.showMessage("Erro do LiDAR: \(err.localizedDescription)", then: nil) }
@@ -133,7 +133,7 @@ final class PointCloudViewController: UIViewController {
         boschLigado = laser.state == .ready
         refreshLaserButton()
         coverTimer?.invalidate()
-        coverTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in self?.refreshMap() }
+        coverTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refreshMap() }
     }
 
     func refreshLaserButton() {
@@ -240,60 +240,73 @@ final class PointCloudViewController: UIViewController {
     }
 
     private func startSession() {
+        // Leve de propósito: sem malha 3D nem deteção de planos (era o que mais aquecia o iPhone).
         let config = ARWorldTrackingConfiguration()
-        if ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification) {
-            config.sceneReconstruction = .meshWithClassification
-        } else if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
-            config.sceneReconstruction = .mesh
-        }
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             config.frameSemantics.insert(.sceneDepth)
         }
-        // Bússola do iPhone: o eixo -Z do mundo aponta para o norte (a planta sai com a seta do norte).
-        config.worldAlignment = .gravityAndHeading
-        config.planeDetection = [.horizontal, .vertical]
+        // Só a gravidade: a bússola rodava o mundo perto de metal. O norte é medido à parte.
+        config.worldAlignment = .gravity
+        let formatos = ARWorldTrackingConfiguration.supportedVideoFormats.filter {
+            abs($0.imageResolution.width / $0.imageResolution.height - 4.0 / 3.0) < 0.01 && $0.imageResolution.width >= 1280
+        }
+        if let f = formatos.min(by: { ($0.framesPerSecond, $0.imageResolution.width) < ($1.framesPerSecond, $1.imageResolution.width) }) {
+            config.videoFormat = f
+        }
         arView.session.run(config, options: [.resetTracking, .removeExistingAnchors])
     }
 
-    private func updateLost(_ lost: Bool) {
-        if lost {
-            if notNormalSince == nil { notNormalSince = Date() }
-            if let t = notNormalSince, Date().timeIntervalSince(t) > 1.0, lostBanner.isHidden {
-                lostBanner.isHidden = false
-                haptic.notificationOccurred(.warning)
+    private func updateLost(_ perdido: Bool) {
+        if perdido {
+            if perdidoDesde == nil {
+                perdidoDesde = Date()
+                haptic.notificationOccurred(.error)
             }
+            lostBanner.isHidden = false
+            continuarButton.isHidden = Date().timeIntervalSince(perdidoDesde ?? Date()) < 8
         } else {
-            notNormalSince = nil
+            if perdidoDesde != nil { showToast("Posição recuperada. Pode continuar.") }
+            perdidoDesde = nil
             lostBanner.isHidden = true
+            continuarButton.isHidden = true
         }
     }
 
-    private func showStatus(warning: String?, stats: AnchoredCloud.Stats) {
-        let lostWords = ["relocalizar", "indisponível", "Localização limitada", "Pouco detalhe"]
-        updateLost(warning.map { w in lostWords.contains { w.contains($0) } } ?? false)
+    private func continuarDaqui() {
+        guard let handler else { return }
+        let a = UIAlertController(title: "Continuar daqui?",
+                                  message: "Use só se não conseguir voltar. A parte seguinte fica marcada à parte, para ser alinhada depois.",
+                                  preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "Vou voltar atrás", style: .cancel))
+        a.addAction(UIAlertAction(title: "Continuar daqui", style: .destructive) { [weak self] _ in
+            self?.queue.async { handler.vigia.aceitar(); handler.cloud.novoTroco() }
+        })
+        present(a, animated: true)
+    }
+
+    private func showStatus(warning: String?, stats: AnchoredCloud.Stats, perdido: Bool, muitoQuente: Bool) {
+        updateLost(perdido)
         let state = paused ? "Pausa · " : ""
         statusLabel.text = "\(state)\(formatCount(stats.points)) pontos"
         warningLabel.isHidden = (warning == nil)
         warningLabel.text = warning.map { "⚠︎ \($0)" }
+        if muitoQuente && !paused && !parouPorCalor {
+            parouPorCalor = true
+            pauseTapped()
+            showMessage("O iPhone está demasiado quente. A captação ficou em pausa; o que mediu está gravado. Deixe arrefecer ou termine.", then: nil)
+        }
     }
 
-    /// Mapa de cobertura sempre visível no canto (atualizado de 4 em 4 segundos).
+    /// Mapa leve no canto: só desenha as células já vistas (não percorre a nuvem).
     private func refreshMap() {
         guard let handler, !coverBusy, !paused else { return }
         coverBusy = true
         let cam = arView.session.currentFrame?.camera.transform
         queue.async {
-            let res = CoverageMap.compute(points: handler.cloud.snapshotWorld(maxPoints: 120_000), camera: cam)
+            let img = MapaLeve.desenhar(celulas: handler.cloud.celulasMapa, percurso: handler.cloud.percurso, camara: cam, lado: 372)
             DispatchQueue.main.async {
                 self.coverBusy = false
-                guard let res else { return }
-                self.mapButton.setImage(res.image, for: .normal)
-                self.mapWarning.isHidden = res.openZones == 0
-                if self.zonasAbertas != res.openZones {
-                    self.zonasAbertas = res.openZones
-                    if self.etapa == .paredes && self.panel == nil { self.mostrarGuia() }
-                }
-                self.mapWarning.text = "Falta fechar \(res.openZones) zona\(res.openZones == 1 ? "" : "s")"
+                if let img { self.mapButton.setImage(img, for: .normal) }
             }
         }
     }
@@ -301,12 +314,11 @@ final class PointCloudViewController: UIViewController {
     private func showCoverage() {
         guard let handler else { return }
         let cam = arView.session.currentFrame?.camera.transform
-        showToast("A preparar o mapa…")
         queue.async {
-            let res = CoverageMap.compute(points: handler.cloud.snapshotWorld(), camera: cam)
+            let img = MapaLeve.desenhar(celulas: handler.cloud.celulasMapa, percurso: handler.cloud.percurso, camara: cam, lado: 1200)
             DispatchQueue.main.async {
-                guard let res else { self.showToast("Ainda há poucos pontos."); return }
-                let vc = CoverageViewController(result: res)
+                guard let img else { self.showToast("Ainda há poucos pontos."); return }
+                let vc = MapaViewController(imagem: img)
                 vc.modalPresentationStyle = .pageSheet
                 self.present(vc, animated: true)
             }
@@ -398,119 +410,16 @@ final class PointCloudViewController: UIViewController {
         statusLabel.isHidden = false
         statusLabel.text = "  A corrigir a deriva e a gravar…  "
 
-        let anchors = arView.session.currentFrame?.anchors ?? []
-        let meshes = anchors.compactMap { $0 as? ARMeshAnchor }
+        let finais = arView.session.currentFrame?.anchors ?? []
         arView.session.pause()
 
         queue.async {
             handler.capturing = false
-            handler.applyFinalAnchors(anchors)
-            let cloud = handler.cloud
-            var files: [URL] = []
-            var notes: [String] = []
-            var report: AnchoredCloud.DriftReport?
-
-            let ply = folder.appendingPathComponent("nuvem_lidar.ply")
-            do { report = try cloud.finalize(anchors: anchors, writePLYTo: ply, keyframesTo: folder); files.append(ply) }
-            catch { notes.append("PLY: \(error.localizedDescription)") }
-
-            let las = folder.appendingPathComponent("nuvem_CAD.las")
-            if FileManager.default.fileExists(atPath: las.path) { files.append(las) }
-            if let cad = cloud.lastCAD, let tpl = Bundle.main.url(forResource: "visualizador", withExtension: "html") {
-                let html = folder.appendingPathComponent("nuvem_3D.html")
-                var bosch: [String] = []
-                for m in handler.marks where m.tipo != "anulada" { bosch.append("\(m.id) " + String(format: "%.3f", m.metros).replacingOccurrences(of: ".", with: ",")) }
-                let df = DateFormatter(); df.locale = Locale(identifier: "pt_PT"); df.dateFormat = "dd/MM/yyyy HH:mm"
-                let titulo = "Nuvem 3D — \(nome.isEmpty ? folder.lastPathComponent : nome)"
-                let sub = "\(formatCount(cad.0.count)) pontos · \(df.string(from: Date())) · metros · mesmas coordenadas do nuvem_CAD.las"
-                do {
-                    try AnchoredCloud.writeViewer(cad.0, cad.1, template: tpl, titulo: titulo, subtitulo: sub,
-                                                  bosch: bosch.isEmpty ? "Sem medidas Bosch." : bosch.joined(separator: " · "),
-                                                  malha: AnchoredCloud.meshForViewer(meshes),
-                                                  medidas: cloud.boschForViewer(handler.marks.filter { $0.tipo != "anulada" }, anchors: anchors), to: html)
-                    files.append(html)
-                } catch { notes.append("Visualizador: \(error.localizedDescription)") }
-                cloud.lastCAD = nil
-            }
-            if let report {
-                let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-                let url = folder.appendingPathComponent("deriva.json")
-                if (try? enc.encode(report).write(to: url)) != nil { files.append(url) }
-            }
-            if !meshes.isEmpty {
-                let obj = folder.appendingPathComponent("malha_lidar.obj")
-                do { try MeshOBJWriter.write(meshes, to: obj); files.append(obj) }
-                catch { notes.append("OBJ: \(error.localizedDescription)") }
-            }
-            if !handler.vaos.isEmpty {
-                let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-                let url = folder.appendingPathComponent("vaos.json")
-                if (try? enc.encode(handler.vaos).write(to: url)) != nil { files.append(url) }
-            }
-            if !handler.marks.isEmpty {
-                let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-                let url = folder.appendingPathComponent("medidas_bosch.json")
-                if (try? enc.encode(handler.marks).write(to: url)) != nil { files.append(url) }
-            }
-            func gravar<T: Encodable>(_ valor: T, _ nomeFicheiro: String) {
-                let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-                let url = folder.appendingPathComponent(nomeFicheiro)
-                if (try? enc.encode(valor).write(to: url)) != nil { files.append(url) }
-            }
-            if !handler.divisoes.isEmpty { gravar(handler.divisoes, "divisoes.json") }
-            if !handler.notas.isEmpty { gravar(handler.notas, "notas.json") }
-            gravar(checklist, "lista_final.json")
-            gravar(FinishViewController.faltas(vaos: handler.vaos, marks: handler.marks, divisoes: handler.divisoes), "faltas.json")
-            if !notasGerais.isEmpty {
-                let url = folder.appendingPathComponent("notas_gerais.txt")
-                if (try? notasGerais.write(to: url, atomically: true, encoding: .utf8)) != nil { files.append(url) }
-            }
-            if !nome.isEmpty {
-                let url = folder.appendingPathComponent("projeto.txt")
-                if (try? nome.write(to: url, atomically: true, encoding: .utf8)) != nil { files.append(url) }
-            }
-            let poses = folder.appendingPathComponent("fotos/poses.json")
-            if (try? cloud.writePhotoIndex(to: poses)) != nil { files.append(poses) }
-
-            var medidas: [String] = []
-            for m in handler.marks {
-                let extra: String = m.vao ?? ""
-                medidas.append("\(m.id)=\(m.metros) [\(m.tipo) \(extra)]")
-            }
-            let medidasTxt: String = medidas.joined(separator: ", ")
-            var vs: [String] = []
-            for v in handler.vaos {
-                let dob: String = v.dobradica ?? "-"
-                let ab: String = v.abre ?? "-"
-                vs.append("\(v.id) \(v.categoria) \(v.tipo) dob=\(dob) abre=\(ab)")
-            }
-            let vaosTxt: String = vs.joined(separator: "; ")
-            let info = """
-            Levantamento em nuvem - LiDAR iPhone (v5.1, nome da divisao primeiro, cada medida identificada, aviso de ponto fora da parede, altura, peitoril, distancias e espessura, lado do puxador, faltas e incoerencias no fim, percurso guiado, desfazer, completar no fim, valor do medidor em grande com anular, um ponto por vao, altura digitada, notas gerais, divisoes, pe-direito, notas, elementos, posicao dos vaos a parede de referencia, nome do projeto, pontos ancorados, malha no visualizador, medidas Bosch nas paredes, mapa de cobertura, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
-            Tipo de espaco: \(tipoEspaco)
-            Medidas Bosch registadas: \(medidasTxt)
-            Vaos marcados: \(vaosTxt)
-            Pontos (voxels de \(cloud.outputVoxel) m): \(cloud.stats.points)
-            Leituras de profundidade integradas: \(cloud.stats.frames)
-            Leituras ignoradas por repassagem: \(cloud.stats.skippedFrames)
-            Ancoras (keyframes): \(cloud.stats.keyframes)
-            Volta fechada no ponto inicial: \(loopClosed ? "sim" : "nao")
-            Deslocacao das ancoras media / maxima: \(report.map { "\($0.correcaoMediaCm) / \($0.correcaoMaximaCm) cm" } ?? "-") (inclui a reorientacao pela bussola, que roda o referencial todo: valores grandes aqui nao sao erro da nuvem)
-            Fotografias de referencia: \(cloud.stats.photos)
-            Malha LiDAR: \(meshes.count) blocos
-            Coordenadas em metros, eixo Y vertical (gravidade).
-            norte.json: direcao do norte na planta (bussola do iPhone, precisao tipica +-10 graus, a confirmar).
-            nuvem_3D.html: visualizador 3D com medicao (abre no browser, sem internet).
-            nuvem_CAD.las: para ZWCAD/AutoCAD (Inserir > Nuvem de pontos). Metros, Z para cima, chao em Z=0, paredes alinhadas com X/Y.
-            \(notes.joined(separator: "\n"))
-            """
-            let infoURL = folder.appendingPathComponent("info.txt")
-            try? info.write(to: infoURL, atomically: true, encoding: .utf8)
-            files.append(infoURL)
-
-            let zip = try? SurveyFolders.zip(folder)
-            let summary = "\(formatCount(cloud.stats.points)) pontos • âncoras ajustadas"
-            let result = ExportResult(folder: folder, files: files, zip: zip, summary: summary)
+            var transforms = handler.transformacoes
+            for a in finais { transforms[a.identifier] = a.transform }
+            let result = GravarLevantamento.gravar(handler: handler, folder: folder, transforms: transforms, nome: nome,
+                                                   tipoEspaco: tipoEspaco, checklist: checklist, notasGerais: notasGerais,
+                                                   loopClosed: loopClosed, recuperado: false)
 
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -524,7 +433,7 @@ final class PointCloudViewController: UIViewController {
     // MARK: - Interface
 
     private func setupOverlay() {
-        for l in [statusLabel, warningLabel, mapWarning, toast, lostBanner] {
+        for l in [statusLabel, warningLabel, toast, lostBanner] {
             l.textColor = .white
             l.textAlignment = .center
             l.numberOfLines = 0
@@ -535,15 +444,13 @@ final class PointCloudViewController: UIViewController {
         }
         warningLabel.textColor = .systemYellow
         warningLabel.isHidden = true
-        mapWarning.backgroundColor = .systemRed
-        mapWarning.isHidden = true
         toast.backgroundColor = Tema.laranja
         toast.textColor = .black
         toast.font = .systemFont(ofSize: 15, weight: .semibold)
         toast.alpha = 0
         lostBanner.backgroundColor = UIColor.systemRed.withAlphaComponent(0.92)
         lostBanner.font = .boldSystemFont(ofSize: 17)
-        lostBanner.text = "PAREDE O PERCURSO\nSeguimento perdido: volte devagar a uma zona já captada."
+        lostBanner.text = "PERDEU A POSIÇÃO\nVolte devagar ao último sítio onde estava bem.\nNada está a ser gravado."
         lostBanner.isHidden = true
 
         var dc = Tema.botao("Divisão  ›", cheio: true); dc.buttonSize = .medium
@@ -565,6 +472,10 @@ final class PointCloudViewController: UIViewController {
         mapButton.clipsToBounds = true
         mapButton.imageView?.contentMode = .scaleAspectFit
         mapButton.addAction(UIAction { [weak self] _ in self?.showCoverage() }, for: .touchUpInside)
+        continuarButton.configuration = Tema.botao("Não consigo voltar: continuar daqui", cheio: false)
+        continuarButton.backgroundColor = Tema.fundo.withAlphaComponent(0.9)
+        continuarButton.isHidden = true
+        continuarButton.addAction(UIAction { [weak self] _ in self?.continuarDaqui() }, for: .touchUpInside)
 
         bottomBar.axis = .vertical
 
@@ -589,7 +500,7 @@ final class PointCloudViewController: UIViewController {
         small.alignment = .trailing
         small.spacing = 8
 
-        [left, mapButton, mapWarning, small, warningLabel, crosshair, lostBanner, bottomBar, spinner, toast].forEach {
+        [left, mapButton, small, warningLabel, crosshair, lostBanner, continuarButton, bottomBar, spinner, toast].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview($0)
         }
@@ -601,8 +512,6 @@ final class PointCloudViewController: UIViewController {
             mapButton.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -14),
             mapButton.widthAnchor.constraint(equalToConstant: 124),
             mapButton.heightAnchor.constraint(equalToConstant: 124),
-            mapWarning.topAnchor.constraint(equalTo: mapButton.bottomAnchor, constant: 6),
-            mapWarning.trailingAnchor.constraint(equalTo: mapButton.trailingAnchor),
             small.topAnchor.constraint(equalTo: mapButton.bottomAnchor, constant: 40),
             small.trailingAnchor.constraint(equalTo: mapButton.trailingAnchor),
             warningLabel.topAnchor.constraint(equalTo: left.bottomAnchor, constant: 8),
@@ -612,6 +521,8 @@ final class PointCloudViewController: UIViewController {
             crosshair.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             crosshair.widthAnchor.constraint(equalToConstant: 44),
             crosshair.heightAnchor.constraint(equalToConstant: 44),
+            continuarButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            continuarButton.topAnchor.constraint(equalTo: crosshair.bottomAnchor, constant: 16),
             lostBanner.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
             lostBanner.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
             lostBanner.bottomAnchor.constraint(equalTo: crosshair.topAnchor, constant: -24),

@@ -60,12 +60,7 @@ extension PointCloudViewController {
 
         case .paredes:
             p.add(Tema.titulo("Ande devagar à volta da divisão"))
-            p.add(Tema.nota("Aponte às paredes. A app avisa se faltar alguma."))
-            if zonasAbertas > 0 {
-                let l = Tema.nota("Falta ver \(zonasAbertas) zona\(zonasAbertas == 1 ? "" : "s") (veja o mapa)")
-                l.textColor = Tema.laranja
-                p.add(l)
-            }
+            p.add(Tema.nota("Aponte às paredes. No mapa vê o que já foi captado."))
             p.botao("Já dei a volta", cheio: true) { [weak self] in self?.irPara(.portas) }
 
         case .portas:

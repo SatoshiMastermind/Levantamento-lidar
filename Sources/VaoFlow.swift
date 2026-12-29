@@ -211,7 +211,7 @@ extension PointCloudViewController {
         let cam = SIMD3<Float>(camara.columns.3.x, camara.columns.3.y, camara.columns.3.z)
         let alvo = SIMD3<Float>(ponto[0], ponto[1], ponto[2])
         queue.async {
-            let fora = VerificacaoPonto.foraDaParede(alvo, camara: cam, nuvem: handler.cloud.snapshotWorld())
+            let fora = VerificacaoPonto.foraDaParede(alvo, camara: cam, nuvem: handler.cloud.pontosLeves())
             DispatchQueue.main.async {
                 self.aVerificar = false
                 guard self.draft != nil || self.elemento != nil else { return }

@@ -7,7 +7,7 @@ enum VerificacaoPonto {
     /// a essa altura, mas há uma superfície atrás ou à frente, o ponto não está na parede.
     /// Testado no levantamento de 28/12: assinala a janela marcada num monitor e aceita portas e quadro.
     static func foraDaParede(_ p: SIMD3<Float>, camara: SIMD3<Float>, nuvem: [SIMD3<Float>]) -> Bool {
-        guard nuvem.count > 2000 else { return false }
+        guard nuvem.count > 400 else { return false }
         // chão: percentil 2 das alturas (amostra)
         var ys: [Float] = []
         for i in stride(from: 0, to: nuvem.count, by: max(1, nuvem.count / 8000)) { ys.append(nuvem[i].y) }
@@ -30,10 +30,10 @@ enum VerificacaoPonto {
             for q in alto where simd_distance_squared(q, alvo) < 0.01 { n += 1 }
             return n
         }
-        if conta(centro) >= 8 { return false }
+        if conta(centro) >= 3 { return false }
         for k in 2...15 {
             let t = Float(k) * 0.1
-            if conta(centro + h * t) >= 8 || conta(centro - h * t) >= 8 { return true }
+            if conta(centro + h * t) >= 3 || conta(centro - h * t) >= 3 { return true }
         }
         return false
     }
