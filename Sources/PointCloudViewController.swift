@@ -10,6 +10,11 @@ final class PointCloudViewController: UIViewController {
     var etapa: Etapa = .paredes
     var feitos: [Feito] = []
     var bolasAtuais: [AnchorEntity] = []
+    var zonasAbertas = 0
+    private var zonas: [ZonasPorFechar.Zona] = []
+    private var marcasZonas: [AnchorEntity] = []
+    private let zonasButton = UIButton(type: .system)
+    private var ultimasZonas = Date.distantPast
     var voltarFim: DispatchWorkItem?
     var nomeProjeto = ""
     var notasGerais = ""
@@ -297,25 +302,69 @@ final class PointCloudViewController: UIViewController {
         }
     }
 
-    /// Mapa leve no canto: só desenha as células já vistas (não percorre a nuvem).
+    /// Mapa leve no canto e procura de zonas por fechar (fora da fila de captura).
     private func refreshMap() {
         guard let handler, !coverBusy, !paused else { return }
         coverBusy = true
         let cam = arView.session.currentFrame?.camera.transform
+        let quente = ProcessInfo.processInfo.thermalState == .serious
+        let procurar = Date().timeIntervalSince(ultimasZonas) > (quente ? 10 : 4)
+        if procurar { ultimasZonas = Date() }
+        let anteriores = zonas
         queue.async {
-            let img = MapaLeve.desenhar(celulas: handler.cloud.celulasMapa, percurso: handler.cloud.percurso, camara: cam, lado: 372)
-            DispatchQueue.main.async {
-                self.coverBusy = false
-                if let img { self.mapButton.setImage(img, for: .normal) }
+            // só se copiam os dados na fila de captura; as contas são feitas à parte
+            let celulas = handler.cloud.celulasMapa, percurso = handler.cloud.percurso
+            let pontos = procurar ? handler.cloud.pontosLeves() : []
+            DispatchQueue.global(qos: .utility).async {
+                let novas = procurar ? ZonasPorFechar.detetar(pontos) : anteriores
+                let img = MapaLeve.desenhar(celulas: celulas, percurso: percurso, camara: cam, zonas: novas.map { $0.centro }, lado: 480)
+                DispatchQueue.main.async {
+                    self.coverBusy = false
+                    if let img { self.mapButton.setImage(img, for: .normal) }
+                    self.mostrarZonas(novas, redesenhar: procurar)
+                }
             }
+        }
+    }
+
+    /// Marcas vermelhas no próprio ecrã da câmara e a indicação de para onde ir.
+    private func mostrarZonas(_ novas: [ZonasPorFechar.Zona], redesenhar: Bool) {
+        zonas = novas
+        if redesenhar {
+            marcasZonas.forEach { arView.scene.removeAnchor($0) }
+            marcasZonas = novas.prefix(5).map { z in
+                let a = AnchorEntity(world: z.centro)
+                let poste = ModelEntity(mesh: .generateBox(width: 0.06, height: 1.6, depth: 0.06),
+                                        materials: [UnlitMaterial(color: .systemRed)])
+                let bola = ModelEntity(mesh: .generateSphere(radius: 0.12), materials: [UnlitMaterial(color: .systemRed)])
+                bola.position = SIMD3<Float>(0, 0.9, 0)
+                a.addChild(poste); a.addChild(bola)
+                arView.scene.addAnchor(a)
+                return a
+            }
+        }
+        if let cam = arView.session.currentFrame?.camera.transform,
+           let perto = novas.min(by: { simd_distance($0.centro, AnchoredCloud.position(cam)) < simd_distance($1.centro, AnchoredCloud.position(cam)) }) {
+            var c = Tema.botao("Falta captar \(ZonasPorFechar.indicacao(perto, camara: cam))", cheio: true)
+            c.baseBackgroundColor = .systemRed
+            c.baseForegroundColor = .white
+            zonasButton.configuration = c
+            zonasButton.isHidden = false
+        } else {
+            zonasButton.isHidden = true
+        }
+        if zonasAbertas != novas.count {
+            zonasAbertas = novas.count
+            if etapa == .paredes && panel == nil { mostrarGuia() }
         }
     }
 
     private func showCoverage() {
         guard let handler else { return }
         let cam = arView.session.currentFrame?.camera.transform
+        let centros = zonas.map { $0.centro }
         queue.async {
-            let img = MapaLeve.desenhar(celulas: handler.cloud.celulasMapa, percurso: handler.cloud.percurso, camara: cam, lado: 1200)
+            let img = MapaLeve.desenhar(celulas: handler.cloud.celulasMapa, percurso: handler.cloud.percurso, camara: cam, zonas: centros, lado: 1200)
             DispatchQueue.main.async {
                 guard let img else { self.showToast("Ainda há poucos pontos."); return }
                 let vc = MapaViewController(imagem: img)
@@ -403,6 +452,7 @@ final class PointCloudViewController: UIViewController {
         guard let handler, let folder else { return }
         let nome = nomeProjeto, tipoEspaco = self.tipoEspaco, checklist = self.checklist, notasGerais = self.notasGerais
         coverTimer?.invalidate(); closePanel()
+        zonasButton.isHidden = true
         bottomBar.isUserInteractionEnabled = false
         pauseButton.isEnabled = false
         cancelButton.isEnabled = false
@@ -472,6 +522,8 @@ final class PointCloudViewController: UIViewController {
         mapButton.clipsToBounds = true
         mapButton.imageView?.contentMode = .scaleAspectFit
         mapButton.addAction(UIAction { [weak self] _ in self?.showCoverage() }, for: .touchUpInside)
+        zonasButton.isHidden = true
+        zonasButton.addAction(UIAction { [weak self] _ in self?.showCoverage() }, for: .touchUpInside)
         continuarButton.configuration = Tema.botao("Não consigo voltar: continuar daqui", cheio: false)
         continuarButton.backgroundColor = Tema.fundo.withAlphaComponent(0.9)
         continuarButton.isHidden = true
@@ -500,7 +552,7 @@ final class PointCloudViewController: UIViewController {
         small.alignment = .trailing
         small.spacing = 8
 
-        [left, mapButton, small, warningLabel, crosshair, lostBanner, continuarButton, bottomBar, spinner, toast].forEach {
+        [left, mapButton, small, warningLabel, crosshair, zonasButton, lostBanner, continuarButton, bottomBar, spinner, toast].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview($0)
         }
@@ -510,8 +562,8 @@ final class PointCloudViewController: UIViewController {
             left.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 14),
             mapButton.topAnchor.constraint(equalTo: g.topAnchor, constant: 8),
             mapButton.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -14),
-            mapButton.widthAnchor.constraint(equalToConstant: 124),
-            mapButton.heightAnchor.constraint(equalToConstant: 124),
+            mapButton.widthAnchor.constraint(equalToConstant: 156),
+            mapButton.heightAnchor.constraint(equalToConstant: 156),
             small.topAnchor.constraint(equalTo: mapButton.bottomAnchor, constant: 40),
             small.trailingAnchor.constraint(equalTo: mapButton.trailingAnchor),
             warningLabel.topAnchor.constraint(equalTo: left.bottomAnchor, constant: 8),
@@ -521,6 +573,9 @@ final class PointCloudViewController: UIViewController {
             crosshair.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             crosshair.widthAnchor.constraint(equalToConstant: 44),
             crosshair.heightAnchor.constraint(equalToConstant: 44),
+            zonasButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            zonasButton.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -8),
+            zonasButton.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -24),
             continuarButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             continuarButton.topAnchor.constraint(equalTo: crosshair.bottomAnchor, constant: 16),
             lostBanner.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),

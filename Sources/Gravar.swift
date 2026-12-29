@@ -83,7 +83,7 @@ enum GravarLevantamento {
             }
             let vaosTxt: String = vs.joined(separator: "; ")
             let info = """
-            Levantamento em nuvem - LiDAR iPhone (v5.2, captura leve, gravacao durante a medicao, aviso de posicao perdida, nome da divisao primeiro, cada medida identificada, aviso de ponto fora da parede, altura, peitoril, distancias e espessura, lado do puxador, faltas e incoerencias no fim, percurso guiado, desfazer, completar no fim, valor do medidor em grande com anular, um ponto por vao, altura digitada, notas gerais, divisoes, pe-direito, notas, elementos, posicao dos vaos a parede de referencia, nome do projeto, pontos ancorados, medidas Bosch nas paredes, mapa leve, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
+            Levantamento em nuvem - LiDAR iPhone (v5.3, zonas por fechar no ecra, captura leve, gravacao durante a medicao, aviso de posicao perdida, nome da divisao primeiro, cada medida identificada, aviso de ponto fora da parede, altura, peitoril, distancias e espessura, lado do puxador, faltas e incoerencias no fim, percurso guiado, desfazer, completar no fim, valor do medidor em grande com anular, um ponto por vao, altura digitada, notas gerais, divisoes, pe-direito, notas, elementos, posicao dos vaos a parede de referencia, nome do projeto, pontos ancorados, medidas Bosch nas paredes, mapa leve, vaos marcados, nuvem ancorada, profundidade 0,5-3,5 m, calibracao +1,7 cm por superficie, repassagens nao gravadas)
             Tipo de espaco: \(tipoEspaco)
             Medidas Bosch registadas: \(medidasTxt)
             Vaos marcados: \(vaosTxt)
